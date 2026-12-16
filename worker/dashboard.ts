@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { z } from 'zod'
+import * as z from 'zod'
 import type { PluginWorkerOrcaApi } from './plugin-worker-api'
 import type { registerTaskSources } from './task-sources'
 import { listTapdProjects, listTapdTasks } from './tapd/tapd-task-source'

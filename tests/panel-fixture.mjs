@@ -74,7 +74,8 @@ export async function setup({ focused, handlers = {}, sidebar = false } = {}) {
       return { ok: true, value: values[name] }
     } }
   }
-  await import('../panel/panel.mjs')
+  // 直接执行发行脚本，确认共用入口在宿主环境只激活侧栏或编辑器。
+  await import('../panel/task-board.mjs')
   await setImmediate()
   return { window, storage, requests, starts, get, focus }
 }

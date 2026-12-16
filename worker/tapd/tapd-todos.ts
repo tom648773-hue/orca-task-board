@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import * as z from 'zod'
 import { tapdGet } from './tapd-api'
 import { externalTaskSchema, type ExternalTaskResult, type TapdProject } from './contracts/external-task-source'
 import { tapdTaskIdSchema, tapdWorkItemKindSchema } from './contracts/tapd-task-ref'

@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import * as z from 'zod'
 import type { PluginWorkerOrcaApi } from './plugin-worker-api'
 import { externalTaskQuerySchema } from './tapd/contracts/external-task-source'
 import { tapdTaskIdSchema, tapdTaskKindSchema } from './tapd/contracts/tapd-task-ref'

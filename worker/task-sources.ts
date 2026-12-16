@@ -2,7 +2,7 @@ import { dailyFlags, taskDay, resolutions, resolved } from './task-days'
 import { createHash } from 'node:crypto'
 import processes from 'node:child_process'
 import { promisify } from 'node:util'
-import { z } from 'zod'
+import * as z from 'zod'
 import type { PluginWorkerOrcaApi } from './plugin-worker-api'
 
 // 两个连接各占一个密钥槽。只支持固定的云服务域名，绝不把认证头转交给用户粘贴的任意 URL。

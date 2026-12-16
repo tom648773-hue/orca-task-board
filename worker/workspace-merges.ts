@@ -1,7 +1,7 @@
 import processes from 'node:child_process'
 import { isAbsolute } from 'node:path'
 import { promisify } from 'node:util'
-import { z } from 'zod'
+import * as z from 'zod'
 import type { PluginWorkerOrcaApi } from './plugin-worker-api'
 
 // 只在宿主确认的本机 Git 工作区运行。面板既不能指定路径，也不能提供 Git 参数。

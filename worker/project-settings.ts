@@ -1,7 +1,7 @@
 import files from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
-import { z } from 'zod'
+import * as z from 'zod'
 
 // 配置由使用者在主目录单独维护。按宿主项目 ID 匹配，避免同名仓库共享自动合并权限。
 const settings = z.array(z.strictObject({

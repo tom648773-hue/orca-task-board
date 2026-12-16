@@ -1,7 +1,7 @@
 import processes from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { z } from 'zod'
+import * as z from 'zod'
 import { mediaMime, MAX_BYTES } from './tapd/tapd-media-preview'
 import type { PluginWorkerOrcaApi } from './plugin-worker-api'
 

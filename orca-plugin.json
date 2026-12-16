@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "task-board",
   "name": "task board",
-  "version": "0.4.22",
+  "version": "0.4.23",
   "description": "task board 汇集 TAPD、Jira、GitHub Issues 和本机任务，支持看板、工作区管理与 Codex 派发。",
   "license": "MIT",
   "repository": "https://github.com/tom648773-hue/orca-task-board",

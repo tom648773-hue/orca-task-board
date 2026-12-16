@@ -7,7 +7,7 @@ import { ticketReferences } from './tapd/task-attachments'
 import { advanceTask, progressResult } from './task-progress'
 import type { dashboardBridge } from './dashboard-entry'
 import { registerCustomTasks } from './custom-tasks'
-import { z } from 'zod'
+import * as z from 'zod'
 import type { PluginWorkerOrcaApi } from './plugin-worker-api'
 import { tapdTaskIdSchema, tapdWorkItemKindSchema } from './tapd/contracts/tapd-task-ref'
 

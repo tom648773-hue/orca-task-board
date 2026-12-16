@@ -1,4 +1,4 @@
-import { match } from './member-pinyin.mjs'
+import { match } from 'pinyin-pro'
 
 /** 统一全角输入、大小写、拼音声调和空白。保留账号中的标点，ü 和 v 均按键盘拼音处理。 */
 function searchText(value) {

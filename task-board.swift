@@ -316,10 +316,18 @@ final class Center: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDeleg
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 // 只载入与程序一起打包的静态面板，不接受命令行指定的文件、脚本或网址。
-let resource = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("task-board.html")
-guard let document = try? String(contentsOf: resource, encoding: .utf8) else { exit(2) }
+let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+// 只在原生进程中读取随包安装的三个固定资源。缺少任何文件时退出，不加载部分页面或远程替代脚本。
+guard let template = try? String(contentsOf: root.appendingPathComponent("task-board.html"), encoding: .utf8),
+      let styles = try? String(contentsOf: root.appendingPathComponent("panel/styles.css"), encoding: .utf8),
+      let script = try? String(contentsOf: root.appendingPathComponent("panel/task-board.mjs"), encoding: .utf8)
+else { exit(2) }
+// 仅在模板内替换 nonce，避免改动脚本字面量。转义结束标签，保持脚本与样式的边界。
+let document = template.replacingOccurrences(of: "taskboard", with: UUID().uuidString)
+    .replacingOccurrences(of: "/* 内嵌任务样式 */", with: styles.replacingOccurrences(of: "</style", with: "<\\/style", options: .caseInsensitive))
+    .replacingOccurrences(of: "/* 内嵌任务脚本 */", with: script.replacingOccurrences(of: "</script", with: "<\\/script", options: .caseInsensitive))
 let center = Center()
-center.page.loadHTMLString(document.replacingOccurrences(of: "taskboard", with: UUID().uuidString), baseURL: nil)
+center.page.loadHTMLString(document, baseURL: nil)
 // 父进程停止、插件更新或停用时管道关闭，不能遗留脱离宿主的任务窗口。
 DispatchQueue.global().async {
     while let line = readLine() { DispatchQueue.main.async { center.receive(line) } }

@@ -2,7 +2,7 @@ import processes from 'node:child_process'
 import files from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { isAbsolute } from 'node:path'
-import { z } from 'zod'
+import * as z from 'zod'
 
 /** 只持久化枚举值，不保存命令、路径、工单、会话标识或 CLI 原始错误。 */
 export const chatDiagnostic = z.enum([

@@ -1,6 +1,6 @@
 {
   "name": "orca-task-board",
-  "version": "0.4.22",
+  "version": "0.4.23",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -10,7 +10,7 @@
   "scripts": {
     "build": "node build.mjs",
     "package": "node build.mjs dist",
-    "check": "tsc --noEmit && node --check panel/panel.mjs && node --check panel/source-form.mjs && node --check panel/sources.mjs && node --check panel/view.mjs && node --check panel/cards.mjs && node --check panel/todos.mjs && node --check panel/workspaces.mjs && node --check panel/assignee.mjs && node --check panel/member-search.mjs && node --check panel/rich-text.mjs && node --check panel/media.mjs && node --check panel/video-cover.mjs && node --check panel/custom-tasks.mjs && node --check panel/dashboard.mjs && node --check panel/dashboard-days.mjs && node --check panel/dashboard-window.mjs && node --check panel/dashboard-board.mjs && node --check panel/dashboard-detail.mjs && node --check panel/dashboard-launch.mjs && node --check panel/status-filter.mjs && node --check panel/task-edits.mjs && node --check panel/project-picker.mjs",
+    "check": "tsc --noEmit && node --check build.mjs && node --check panel/entry.mjs && node --check panel/panel.mjs && node --check panel/source-form.mjs && node --check panel/sources.mjs && node --check panel/view.mjs && node --check panel/cards.mjs && node --check panel/todos.mjs && node --check panel/workspaces.mjs && node --check panel/assignee.mjs && node --check panel/member-search.mjs && node --check panel/rich-text.mjs && node --check panel/media.mjs && node --check panel/video-cover.mjs && node --check panel/custom-tasks.mjs && node --check panel/dashboard.mjs && node --check panel/dashboard-days.mjs && node --check panel/dashboard-window.mjs && node --check panel/dashboard-board.mjs && node --check panel/dashboard-detail.mjs && node --check panel/dashboard-launch.mjs && node --check panel/status-filter.mjs && node --check panel/task-edits.mjs && node --check panel/project-picker.mjs",
     "test": "node --test"
   },
   "dependencies": {

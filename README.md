@@ -9,7 +9,7 @@
 在 Orca 的插件设置中查找 **task board**，核对[发布仓库](https://github.com/tom648773-hue/orca-task-board)并查看权限。也可以在终端指定版本安装。
 
 ```sh
-orca plugin install tom648773-hue/orca-task-board@v0.4.22
+orca plugin install tom648773-hue/orca-task-board@v0.4.23
 ```
 
 Orca 会先列出本版本的访问范围。确认信任源码后，按终端提示运行带有本次批准指纹的命令。仓库根目录已包含运行文件，安装时无需 npm。插件 ID 为 `task-board`，与上游插件分开存储。安装后需要自行连接来源。
@@ -55,7 +55,7 @@ Orca 会先列出本版本的访问范围。确认信任源码后，按终端提
 
 ## 开发与验证
 
-使用 Node.js 22 或更高版本。测试通过模拟来源和临时 Git 仓库运行，无需接入业务账号。
+在[源码分支](https://github.com/tom648773-hue/orca-task-board/tree/main)使用 Node.js 22 或更高版本。版本标签的根目录仅包含安装文件。要重现某次构建，请在独立克隆中执行 `git switch --detach v0.4.23^1`，切换到该发行提交的直接父提交。测试通过模拟来源和临时 Git 仓库运行，无需接入业务账号。
 
 ```sh
 npm ci
@@ -67,10 +67,12 @@ orca plugin validate dist
 orca plugin inspect dist
 ```
 
-编辑 `worker/`、`panel/` 和 `task-board.swift`。提交前重新生成并核对 `worker.mjs`、`panel/member-pinyin.mjs` 和 `task-board.html`。发布时在干净提交上运行 `orca plugin release-entry .`，标签应与清单版本一致。
+编辑 `worker/`、`panel/` 和 `task-board.swift`。构建会生成 `worker.mjs`、`panel/task-board.mjs` 和 `task-board.html`。用 `git diff --exit-code` 检查生成物是否一致。将 `dist` 内容作为独立发行提交的根目录，运行 `orca plugin release-entry .` 校验后再打版本标签。
 
 ## 来源与许可
 
 本项目基于 [tapd-for-orca](https://github.com/Dbraum/tapd-for-orca) 的 MIT 授权代码独立维护，与上游作者、Orca 及各任务平台无官方关联。保留原始[版权及许可](LICENSE)，依赖声明见 [第三方许可](THIRD_PARTY_NOTICES.md)。
+
+0.4.23 将开发文件与运行包分开，移除未使用的 Zod 语言表。侧栏和原生浮窗共用本地脚本、样式及拼音词典。所有运行依赖随包提供。
 
 0.4.22 基于本地 0.4.21 的多来源看板、原生浮窗、工作区派发及 GitHub CLI 登录实现。此发行版调整了插件名称、命令、编辑器扩展名和存储命名空间，把项目特例改为可选配置，并公开了合并工具接口。发行包不含用户配置或项目专用程序。

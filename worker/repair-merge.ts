@@ -3,7 +3,7 @@ import processes from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { z } from 'zod'
+import * as z from 'zod'
 import { repairChat } from './codex-chat'
 import type { PluginWorkerOrcaApi } from './plugin-worker-api'
 

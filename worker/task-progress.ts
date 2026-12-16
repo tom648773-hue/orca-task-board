@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import * as z from 'zod'
 import type { dashboardBridge } from './dashboard-entry'
 
 // 只持久化处理结论。重开详情可核实异常，不能把网络超时解释为已经更新。
