@@ -1,0 +1,82 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "task-board",
+  "name": "task board",
+  "version": "0.4.22",
+  "description": "task board 汇集 TAPD、Jira、GitHub Issues 和本机任务，支持看板、工作区管理与 Codex 派发。",
+  "license": "MIT",
+  "repository": "https://github.com/tom648773-hue/orca-task-board",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "contributes": {
+    "panels": [
+      {
+        "id": "task-board",
+        "title": "task board",
+        "icon": "file-text",
+        "entry": "panel/index.html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "task-board.open",
+        "title": "打开 task board",
+        "when": "workspace"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "tasks",
+        "icon": "layers",
+        "text": "task board",
+        "alignment": "left",
+        "tone": "accent",
+        "command": "task-board.open",
+        "tooltip": "打开 task board"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "task-board-catalog",
+        "title": "task board · 项目与待办",
+        "entry": "panel/index.html",
+        "extensions": [
+          ".orcataskboard"
+        ],
+        "priority": "default"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "task-board-catalog",
+        "title": "task board · 项目与待办",
+        "extension": ".orcataskboard"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "workspace:create"
+    },
+    {
+      "kind": "agent:launch"
+    }
+  ],
+  "main": "worker.mjs"
+}

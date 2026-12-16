@@ -1,0 +1,28 @@
+{
+  "name": "orca-task-board",
+  "version": "0.4.22",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "package": "node build.mjs dist",
+    "check": "tsc --noEmit && node --check panel/panel.mjs && node --check panel/source-form.mjs && node --check panel/sources.mjs && node --check panel/view.mjs && node --check panel/cards.mjs && node --check panel/todos.mjs && node --check panel/workspaces.mjs && node --check panel/assignee.mjs && node --check panel/member-search.mjs && node --check panel/rich-text.mjs && node --check panel/media.mjs && node --check panel/video-cover.mjs && node --check panel/custom-tasks.mjs && node --check panel/dashboard.mjs && node --check panel/dashboard-days.mjs && node --check panel/dashboard-window.mjs && node --check panel/dashboard-board.mjs && node --check panel/dashboard-detail.mjs && node --check panel/dashboard-launch.mjs && node --check panel/status-filter.mjs && node --check panel/task-edits.mjs && node --check panel/project-picker.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "marked": "17.0.6",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "esbuild": "0.28.2",
+    "happy-dom": "21.0.4",
+    "pinyin-pro": "3.29.5",
+    "typescript": "7.0.2"
+  },
+  "description": "task board 汇集 TAPD、Jira、GitHub Issues 和本机任务，支持看板、工作区管理与 Codex 派发。"
+}

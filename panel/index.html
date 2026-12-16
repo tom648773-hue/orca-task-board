@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>task board</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="bar spread">
+      <h1 id="panel-title">当前工作区任务</h1>
+      <button id="reload-ticket" type="button" class="quiet" hidden>刷新</button>
+      <button id="settings-button" type="button" class="quiet" hidden>连接设置</button>
+      <nav id="source-tabs" role="tablist" aria-label="任务来源" hidden>
+        <button id="tab-tapd" type="button" data-source="tapd" role="tab" aria-controls="panel" aria-selected="true">TAPD</button>
+        <button id="tab-jira" type="button" data-source="jira" role="tab" aria-controls="panel" aria-selected="false" tabindex="-1">Jira</button>
+        <button id="tab-github" type="button" data-source="github" role="tab" aria-controls="panel" aria-selected="false" tabindex="-1">GitHub</button>
+      </nav>
+      <button id="workspace-ticket" type="button" class="quiet ellipsis" hidden></button>
+      <nav id="list-navigation" class="bar" aria-label="TAPD 列表" hidden>
+        <button id="show-project-items" type="button" aria-pressed="true">项目工单</button>
+        <button id="show-todos" type="button" aria-pressed="false">我的待办</button>
+      </nav>
+    </header>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <main id="panel" aria-busy="true" role="tabpanel" aria-labelledby="tab-tapd">
+      <section id="workspace-empty" class="stack" hidden>
+        <p id="workspace-message" class="muted" role="status"></p>
+        <button id="open-center" class="primary" type="button">打开 task board</button>
+      </section>
+      <section id="source-list" class="stack" hidden>
+        <div class="bar spread">
+          <h2 id="source-title" class="grow ellipsis"></h2>
+          <button id="source-settings" type="button" class="quiet" hidden>连接设置</button>
+        </div>
+        <div id="source-connection"></div>
+        <div id="source-tasks" class="stack" hidden>
+          <div class="bar source-filters">
+            <div id="source-filter" class="grow"></div>
+            <div id="source-assignee" class="grow"></div>
+            <button id="source-switch" type="button" hidden>切换项目</button>
+            <button id="source-refresh" type="button">刷新</button>
+          </div>
+          <div id="source-projects" hidden></div>
+          <input id="source-search" type="search" placeholder="搜索已加载的标题、编号或负责人" aria-label="搜索已加载的任务" />
+          <p id="source-summary" class="muted" role="status"></p>
+          <div id="source-results" class="cards"></div>
+          <button id="source-more" type="button" hidden>加载更多</button>
+        </div>
+      </section>
+      <section id="connection" class="stack" aria-labelledby="connection-title" hidden>
+        <div class="stack compact">
+          <div class="bar spread">
+            <h2 id="connection-title">连接 TAPD</h2>
+            <span id="connection-status" class="connection-status"></span>
+          </div>
+          <p id="account" class="muted" hidden></p>
+        </div>
+        <form id="connect-form" class="stack connection-card">
+          <div class="stack compact">
+            <div class="bar spread">
+              <label for="connection-token">个人访问令牌</label>
+              <a
+                id="get-token"
+                class="connection-link"
+                href="https://www.tapd.cn/personal_settings/index?tab=personal_token"
+                >获取令牌 <span aria-hidden="true">↗</span></a
+              >
+            </div>
+            <p id="token-help" class="muted">
+              登录 TAPD 后，在「我的设置 → 个人访问令牌」创建令牌。令牌只显示一次，请复制并粘贴到下方。
+            </p>
+            <input
+              id="connection-token"
+              name="token"
+              type="password"
+              required
+              maxlength="2048"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              aria-describedby="token-help token-storage"
+            />
+            <p id="token-storage" class="muted">Orca 会在本机加密保存令牌。</p>
+          </div>
+          <div class="bar">
+            <button class="primary" type="submit">验证并保存</button>
+            <button id="connection-back" type="button" class="quiet" hidden>返回</button>
+          </div>
+        </form>
+        <button id="disconnect" type="button" class="quiet" hidden>断开连接</button>
+      </section>
+
+      <section id="list" class="stack" hidden>
+        <div class="bar spread">
+          <h2 id="project-name" class="grow ellipsis"></h2>
+          <button id="choose-project" type="button">切换项目</button>
+          <button id="refresh" type="button" class="quiet">刷新</button>
+        </div>
+        <div id="project-picker" class="stack compact" hidden>
+          <label
+            >搜索 TAPD 项目 <input id="project-search" type="search" placeholder="项目名称或 ID"
+          /></label>
+          <div id="project-results" class="result-box"></div>
+        </div>
+        <div id="issue-list" class="stack" hidden>
+          <div id="kinds" class="bar" role="group" aria-label="工单类型">
+            <button type="button" data-kind="story" aria-pressed="true">需求</button>
+            <button type="button" data-kind="bug" aria-pressed="false">缺陷</button>
+            <button type="button" data-kind="task" aria-pressed="false">任务</button>
+            <button id="new-item" type="button" class="quiet">新建</button>
+          </div>
+          <form id="filters" class="stack compact">
+            <div class="bar">
+              <input
+                class="grow"
+                type="search"
+                name="search"
+                aria-label="搜索工单"
+                placeholder="搜索标题或 #工单编号"
+                maxlength="200"
+              />
+              <button type="submit">搜索</button>
+            </div>
+            <details>
+              <summary>筛选</summary>
+              <div class="stack">
+                <div id="item-status"></div>
+                <label>负责人 <input name="assignee" maxlength="200" /></label>
+                <label>优先级 <input name="priority" maxlength="200" /></label>
+                <label>标签 <input name="label" maxlength="200" /></label>
+                <label
+                  >排序
+                  <select name="sort">
+                    <option value="updated">最近更新</option>
+                    <option value="newest">最新创建</option>
+                  </select>
+                </label>
+                <label class="check"><input name="assignedToMe" type="checkbox" /> 分配给我</label>
+                <button type="submit">应用筛选</button>
+              </div>
+            </details>
+          </form>
+          <div id="item-results" class="cards"></div>
+          <p id="item-empty" class="muted" hidden>没有符合条件的工单。</p>
+          <button id="more-items" type="button" hidden>加载更多</button>
+        </div>
+      </section>
+
+      <section id="todos" class="stack" aria-labelledby="todos-title" hidden>
+        <div class="bar spread">
+          <h2 id="todos-title" class="grow">我的待办</h2>
+          <button id="refresh-todos" type="button" class="quiet">刷新待办</button>
+        </div>
+        <div id="todo-filters" class="bar">
+          <select id="todo-project" class="grow" aria-label="待办项目">
+            <option value="">全部项目</option>
+          </select>
+          <select id="todo-type" class="grow" aria-label="待办类型">
+            <option value="">全部类型</option>
+          </select>
+          <select id="todo-sort" class="grow" aria-label="待办排序">
+            <option value="due">预计结束</option>
+            <option value="updated">最近更新</option>
+          </select>
+        </div>
+        <div id="todo-status"></div>
+        <p id="todo-summary" class="muted" role="status"></p>
+        <div id="todo-results" class="cards"></div>
+        <p id="todo-empty" class="muted" hidden>没有符合条件的待办。</p>
+        <button id="more-todos" type="button" hidden>显示更多</button>
+      </section>
+
+      <section id="detail" class="stack" aria-labelledby="item-title" hidden>
+        <div class="bar spread">
+          <button id="detail-back" type="button" class="quiet">← 工单列表</button>
+          <button id="external" type="button" class="quiet">在 TAPD 打开 ↗</button>
+        </div>
+        <div class="stack compact">
+          <p id="item-reference" class="muted"></p>
+          <h2 id="item-title"></h2>
+          <div id="item-badges" class="bar"></div>
+        </div>
+        <div id="workspace-actions" class="stack compact">
+          <div id="linked-workspaces" class="stack compact"></div>
+          <button id="start" type="button" class="primary">开始</button>
+        </div>
+        <div class="bar">
+          <button id="edit" type="button">编辑</button>
+          <button id="load-status" type="button">改状态</button>
+        </div>
+        <form id="status-form" class="stack" hidden>
+          <label
+            >目标状态
+            <select id="status-options" required></select
+          ></label>
+          <div class="bar">
+            <button type="submit" class="primary">确认流转</button>
+            <button id="status-cancel" class="quiet" type="button">取消</button>
+          </div>
+          <p id="status-hint" class="muted" hidden>需要额外字段的流转请在原工单完成。</p>
+        </form>
+        <section class="stack separator" aria-labelledby="description-title">
+          <h3 id="description-title">描述</h3>
+          <div id="item-description" class="detail-content"></div>
+        </section>
+        <section id="media-section" class="stack separator" aria-labelledby="media-title" hidden>
+          <h3 id="media-title">附件</h3>
+          <div id="media-list" class="stack compact"></div>
+        </section>
+        <section class="stack separator" aria-labelledby="metadata-title">
+          <h3 id="metadata-title">属性</h3>
+          <dl id="item-metadata" class="detail-properties"></dl>
+          <div id="item-labels" class="bar" hidden></div>
+        </section>
+        <section id="comments-section" class="stack separator">
+          <h3>评论</h3>
+          <div id="comments" class="stack"></div>
+          <button id="more-comments" type="button" hidden>加载更多评论</button>
+          <form id="comment-form" class="stack compact">
+            <label
+              >发表评论
+              <textarea
+                name="body"
+                rows="3"
+                maxlength="20000"
+                required
+                placeholder="支持 Markdown"
+              ></textarea>
+            </label>
+            <button type="submit">发表评论</button>
+          </form>
+        </section>
+      </section>
+
+      <section id="editor" class="stack" hidden>
+        <h2 id="editor-title"></h2>
+        <form id="edit-form" class="stack">
+          <label>标题 <input name="title" required maxlength="4000" /></label>
+          <label>描述 <textarea name="description" rows="5" maxlength="20000"></textarea></label>
+          <label>负责人 <input name="assignee" list="members" maxlength="200" /></label>
+          <datalist id="members"></datalist>
+          <label>优先级 <input name="priority" maxlength="200" /></label>
+          <label>标签 <input name="labels" placeholder="用 | 分隔多个标签" /></label>
+          <div class="bar">
+            <button class="primary" type="submit">保存工单</button>
+            <button id="edit-cancel" type="button" class="quiet">取消</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="workspace" class="stack" hidden>
+        <h2>从工单创建工作区</h2>
+        <form id="start-form" class="stack">
+          <label
+            >Orca Git 项目
+            <select name="destination" required></select
+          ></label>
+          <div class="stack compact">
+            <span class="muted">侧栏显示名</span>
+            <strong id="workspace-title"></strong>
+            <small id="workspace-branch"></small>
+          </div>
+          <div id="reference-field" class="stack compact" hidden>
+            <label for="repair-reference" id="reference-label">修复参考（选填）</label>
+            <textarea
+              id="repair-reference"
+              name="reference"
+              rows="3"
+              autocomplete="off"
+              spellcheck="false"
+              aria-describedby="reference-hint"
+              placeholder="粘贴 Figma 链接、iOS 代码或文件路径，也可以说明期望效果"
+            ></textarea>
+            <small id="reference-hint" class="muted"></small>
+          </div>
+          <label
+            >基准分支 <input name="baseBranch" maxlength="255" placeholder="使用项目默认分支"
+          /></label>
+          <p id="launch-hint" class="muted"></p>
+          <details id="prompt-preview">
+            <summary>查看将发送的工单上下文</summary>
+            <textarea name="prompt" aria-label="工单上下文" rows="7" readonly></textarea>
+          </details>
+          <label id="auto-merge-field" class="check" hidden><input name="autoMerge" type="checkbox" /> 修复并验证通过后自动提交并合并到本地基线，保留工作区，不推送</label>
+          <label class="check"><input name="skipSetup" type="checkbox" /> 跳过项目初始化脚本</label>
+          <div class="bar">
+            <button id="confirm-start" class="primary" type="submit">确认创建</button>
+            <button id="start-cancel" class="quiet" type="button">取消</button>
+          </div>
+        </form>
+      </section>
+    </main>
+    <dialog id="media-viewer" aria-labelledby="media-caption">
+      <div class="bar spread">
+        <strong id="media-caption" class="grow ellipsis"></strong>
+        <button id="media-expand" type="button" aria-label="全屏查看图片" hidden>全屏</button>
+        <button id="media-close" type="button" aria-label="关闭预览">关闭</button>
+      </div>
+      <div id="media-stage" aria-live="polite"></div>
+      <div class="bar spread">
+        <button id="media-prev" type="button" aria-label="上一个">←</button>
+        <span id="media-position"></span>
+        <div class="bar" id="media-zoom">
+          <button id="media-minus" type="button" aria-label="缩小">−</button>
+          <button id="media-fit" type="button">原图</button>
+          <button id="media-plus" type="button" aria-label="放大">＋</button>
+        </div>
+        <button id="media-next" type="button" aria-label="下一个">→</button>
+      </div>
+    </dialog>
+    <script type="module" src="panel.mjs"></script>
+  </body>
+</html>
