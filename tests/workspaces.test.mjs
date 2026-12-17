@@ -709,7 +709,7 @@ test('按来源更新进行中，GitHub 不写远端，Jira 核实版本并回�
 })
 
 // 每次派发使用不同的随机编号。仅凭工作区空闲、工具输出和其他任务的成功消息都不能合并。
-for (const verdict of ['verified', 'bare', 'wrong-chat', 'no-marker', 'wrong-id', 'no-test', 'wrong-role', 'changed', 'uncertain', 'disabled']) {
+for (const verdict of ['verified', 'bare', 'wrong-chat', 'no-marker', 'wrong-id', 'no-test', 'wrong-role', 'changed', 'uncertain', 'conflict', 'disabled']) {
   test('自动合并只接受匹配的修复回执 ' + verdict, async t => {
     const parent = '1'.repeat(40)
     const tip = '2'.repeat(40)
@@ -725,6 +725,7 @@ for (const verdict of ['verified', 'bare', 'wrong-chat', 'no-marker', 'wrong-id'
         if (args[0] === '--plan-verified') return done(null, JSON.stringify({
           parent, scope, workspace: createHash('sha256').update(workspaceId).digest('hex')
         }))
+        if (args[0] === '--merge-verified' && verdict === 'conflict') return done({ code: 3 }, 'REPAIR_CONFLICT\n')
         if (args[0] === '--merge-verified') return done(null, verdict === 'uncertain' ? '' : 'VERIFIED_MERGE ' + tip)
         const reply = result => done(null, JSON.stringify({ ok: true, result }))
         // 列表和详情接口的前缀可能不同，必须比较 UUID 本身。
@@ -760,8 +761,8 @@ for (const verdict of ['verified', 'bare', 'wrong-chat', 'no-marker', 'wrong-id'
     }
     const writes = calls.filter(c => c.args[0] === '--merge-verified')
     const [state] = await call('workspace-states', { refs: [ticket] })
-    assert.equal(writes.length, ['verified', 'bare', 'uncertain'].includes(verdict) ? 1 : 0)
-    assert.equal(state.repairStatus, ({ verified: 'merged', bare: 'merged', changed: 'paused', uncertain: 'uncertain' })[verdict] ?? 'unverified')
+    assert.equal(writes.length, ['verified', 'bare', 'uncertain', 'conflict'].includes(verdict) ? 1 : 0)
+    assert.equal(state.repairStatus, ({ verified: 'merged', bare: 'merged', changed: 'paused', uncertain: 'uncertain', conflict: 'conflict' })[verdict] ?? 'unverified')
     if (writes.length) {
       assert.equal(writes[0].options.env.TASK_BOARD_REPAIR_PARENT, parent)
       assert.equal(writes[0].options.env.TASK_BOARD_REPAIR_SCOPE, scope)
@@ -801,12 +802,13 @@ test('重启后按队列串行合并，写入中断不重放，未启用的旧�
     storage.set('chat:' + key, attempt)
     attempts.push(attempt)
     keys.push('repair:' + key)
-    // 只恢复旧版尚未识别会话的暂停记录。新版暂停、超时、已绑定会话和曾入队的记录不重放。
+    // 只恢复等待中的任务。暂停或写入结果不明的记录不重放。
     if (i !== 3) storage.set(keys[i], { id, created: Date.now() - (i === 5 ? 90_000_000 : 0),
-      phase: i === 2 ? 'merging' : i === 1 ? 'waiting' : 'paused',
+      phase: i === 2 ? 'merging' : i < 2 ? 'waiting' : 'paused',
       ...(i === 4 ? { sessionChecked: true } : i === 6 ? { chat: 'd'.repeat(64) } : i === 7 ? { tip: '1'.repeat(40) } : {}) })
   }
   let ready = false
+  let waitState = 'waiting'
   t.mock.method(processes, 'execFile', (file, args, options, done) => {
     if (args[0] === '--merge-verified') {
       pending.push({ done, tip: options.env.TASK_BOARD_REPAIR_TIP })
@@ -814,7 +816,7 @@ test('重启后按队列串行合并，写入中断不重放，未启用的旧�
     }
     const i = Number(args[1] === 'list' ? args[3].at(-1) : args[2].at(-1))
     const agent = { orcaSessionId: attempts[i].id, kind: 'chat', agent: 'codex',
-      worktreeId: 'workspace' + i, hostId: 'local', state: ready ? 'done' : 'working' }
+      worktreeId: 'workspace' + i, hostId: 'local', state: ready ? 'done' : waitState }
     const value = args[1] === 'list'
       ? { agents: [agent], truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
       : { ...agent, entries: [{ kind: 'message', role: 'assistant',
@@ -829,6 +831,13 @@ test('重启后按队列串行合并，写入中断不重放，未启用的旧�
   await setImmediate()
   assert.equal(storage.get(keys[2]).phase, 'uncertain')
   assert.equal(pending.length, 0)
+  for (const value of ['blocked', 'working']) {
+    assert.equal(storage.get(keys[1]).phase, 'waiting')
+    waitState = value
+    for (const run of timers) run()
+    await setImmediate()
+    assert.equal(pending.length, 0)
+  }
   ready = true
   for (const run of timers) run()
   await setImmediate()

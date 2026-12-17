@@ -47,6 +47,8 @@ export function projectPicker(root, changed) {
       if (!jira && !account) throw new Error(errors.credentials)
       const projects = jira ? await tapd('source-projects', { provider, projectId: current.id }) : await tapd('projects')
       if (version !== revision) return
+      // 已连接但没有可选项目与搜索无匹配含义不同，避免给出清空搜索的错误指引。
+      if (jira && !projects.length) throw new Error(errors['jira-no-projects'])
       const search = node('input')
       search.type = 'search'
       search.placeholder = '搜索项目名称或编号'

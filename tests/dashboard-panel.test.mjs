@@ -40,6 +40,7 @@ test('视图和筛选共享任务，仅弹出选中任务的详情，后台派�
   let extra = []
   let disconnected = false
   let jiraMissing = true
+  let jiraState
   let projectRequests = 0
   const slowProjects = Promise.withResolvers()
   const projects = [{ id: '123', name: '应用项目' }, { id: '456', name: '测试项目' }]
@@ -58,6 +59,10 @@ test('视图和筛选共享任务，仅弹出选中任务的详情，后台派�
   const sourceTabs = () => [...document.querySelectorAll('#sources .source')].map(tab => tab.classList[1] || 'all')
   const submissions = []
   const links = []
+  let jiraStep = 'callback'
+  let jiraStarts = 0
+  let jiraStops = 0
+  const jiraSaved = Promise.withResolvers()
   const get = selector => document.querySelector(selector)
   globalThis.orca = {
     // 仅记录用户主动打开的令牌入口，不访问外部页面。
@@ -66,6 +71,26 @@ test('视图和筛选共享任务，仅弹出选中任务的详情，后台派�
     storage: { get: async key => storage.get(key), set: async (key, value) => storage.set(key, value) },
     plugin: { request: async (name, input) => {
       // 断开后在当前编辑器完成首次连接，隐藏的另一来源不应参与表单校验。
+      // 原生窗口只使用模拟桥，模拟丢失一次回执、后台刷新、等候项目选择和保存后同步。
+      if (name === 'jira-start') {
+        jiraStarts++
+        return { ok: true, value: { url: 'https://auth.atlassian.com/authorize?example' } }
+      }
+      if (name === 'jira-cancel') { jiraStops++; return { ok: true } }
+      if (name === 'jira-next') {
+        assert.equal(input.watch, true)
+        if (jiraStep === 'lost') throw Error('private-fixture')
+        if (jiraStep === 'domain') {
+          if (!input.select) return { ok: true, value: { select: 'domain' } }
+          assert.equal(input.select, 'domain')
+          assert.equal(input.choice, 'example.atlassian.net')
+          jiraStep = 'select'
+        }
+        if (jiraStep === 'callback') return { ok: true, value: { wait: true, stage: 'callback' } }
+        if (jiraStep === 'failure') return { ok: false, stage: 'viewer', code: 'jira-format' }
+        if (input.select === 'project' && input.choice === 'APP') return jiraSaved.promise
+        return { ok: true, value: { select: 'project', choices: [{ id: 'APP', name: '示例' }] } }
+      }
       if (name === 'center-daily') {
         const today = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10)
         assert.ok(['tapd', 'jira', 'github'].includes(input.source))
@@ -77,6 +102,8 @@ test('视图和筛选共享任务，仅弹出选中任务的详情，后台派�
         assert.equal(input.offset, rows.length)
         return { rows: extra }
       }
+      if (name === 'center-list' && jiraState) return { rows: [], revision: String(++revision), refreshed: 1,
+        sources: [{ source: 'jira', state: jiraState, projectId: '123', project: 'APP', authError: jiraState === 'offline' ? 'source-denied' : undefined }] }
       if (name === 'center-list') return { rows: extra.length ? rows.slice() : rows, ...(extra.length ? { next: rows.length } : {}), sources: disconnected
         ? ['jira', 'github'].map(source => ({ source, state: 'disconnected' })) : rows.map(row => ({ source: row.source,
           state: row.source === 'tapd' ? 'partial' : row.source === 'jira' && jiraMissing ? 'disconnected' : 'ready',
@@ -426,6 +453,8 @@ test('视图和筛选共享任务，仅弹出选中任务的详情，后台派�
   assert.equal(document.querySelectorAll('.lane .tile').length, 1)
   get('#search').value = '无匹配项'
   get('#search').dispatchEvent(new win.Event('input'))
+  assert.match(get('#jira-sync-state').textContent, /筛选没有匹配/)
+  assert.equal(get('#jira-sync-state').hidden, false)
   assert.equal(document.querySelectorAll('.lane .tile').length, 0)
   rows.pop()
   get('.source').click()
@@ -564,8 +593,72 @@ test('视图和筛选共享任务，仅弹出选中任务的详情，后台派�
   await setImmediate()
   get('.source.jira').click()
   assert.equal(get('#task-dialog').open, false)
-  assert.equal(get('#setup-start').textContent, '配置 Jira')
-  get('#setup-start').click()
+  assert.equal(get('#jira-connect').textContent, '连接 Jira')
+  assert.equal(get('#jira-fields').disabled, true)
+  assert.equal(get('#source-save').hidden, true)
+  // 焦点恢复只读取原会话。校验失败显示固定阶段，不能误报授权失效或已连接。
+  get('#jira-connect').click()
+  await setImmediate()
+  assert.match(get('#jira-message').textContent, /浏览器/)
+  jiraStep = 'failure'
+  win.dispatchEvent(new win.Event('focus'))
+  await setImmediate()
+  assert.match(get('#jira-message').textContent, /本人身份失败.*格式/)
+  assert.equal(jiraStops, 1)
+  jiraStep = 'lost'
+  get('#jira-connect').click()
+  await setImmediate()
+  assert.match(get('#jira-message').textContent, /恢复/)
+  // 自动发现失败才出现域名输入，非法链接不能送进桥，提交后复用原授权选择项目。
+  jiraStep = 'domain'
+  win.dispatchEvent(new win.Event('center-shown'))
+  await setImmediate()
+  assert.equal(get('#jira-domain-step').hidden, false)
+  get('#jira-domain').value = 'https://example.atlassian.net.invalid'
+  get('#jira-discover').click()
+  assert.match(get('#jira-message').textContent, /只填写站点域名/)
+  get('#jira-domain').value = 'https://example.atlassian.net/'
+  get('#jira-discover').click()
+  assert.equal(get('#jira-domain').value, '')
+  assert.equal(get('#jira-domain-step').hidden, true)
+  await setImmediate()
+  assert.equal(get('#jira-choice').hidden, false)
+  win.dispatchEvent(new win.Event('center-reset'))
+  await setImmediate()
+  assert.equal(get('#jira-choice').hidden, false)
+  assert.equal(jiraStarts, 2)
+  assert.equal(jiraStops, 1)
+  get('#jira-choice').value = 'APP'
+  get('#jira-choice').dispatchEvent(new win.Event('change'))
+  // 重置通知可能早于登录回执，不能提前取消授权或抹掉原选择。
+  disconnected = false
+  win.dispatchEvent(new win.Event('center-reset'))
+  await setImmediate()
+  assert.equal(jiraStops, 1)
+  assert.equal(get('#setup-source').hidden, false)
+  jiraSaved.resolve({ ok: true, value: { project: { browser: true }, items: [] } })
+  await setImmediate()
+  assert.equal(get('#setup-source').hidden, true)
+  assert.equal(get('.source.jira').getAttribute('aria-pressed'), 'true')
+  assert.equal(jiraStops, 1)
+  // 工单同步失败和空列表都能继续切换项目，且提示与项目搜索无匹配不同。
+  for (const [state, pattern] of [['offline', /工单同步失败/], ['ready', /项目没有可显示的工单/]]) {
+    jiraState = state
+    get('#refresh').click()
+    await setImmediate()
+    assert.match(get('#jira-sync-state').textContent, pattern)
+    assert.equal(get('#project-switches').hidden, false)
+    get('#project-switches button').click()
+    await setImmediate()
+    assert.match(get('.project-option').textContent, /APP/)
+    get('#project-switches button').click()
+  }
+  jiraState = undefined
+  disconnected = true
+  get('#refresh').click()
+  await setImmediate()
+  links.length = 0
+  get('#jira-token').click()
   assert.equal(get('#jira-fields').disabled, false)
   get('#source-token').value = 'example'
   get('.source.github').click()

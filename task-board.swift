@@ -1,19 +1,75 @@
 import AppKit
 import WebKit
 
-// 无边框窗口仍需成为键盘焦点，输入法、筛选和表单快捷键由 WebKit 处理。
+// 只保存窗口外框，不记录桌面内容、工作区或任务信息。拔掉显示器后优先移回当前可见区域。
+func visibleCenterFrame(_ saved: NSRect?, screens: [NSRect], fallback: NSRect) -> NSRect {
+    let initial = NSSize(width: min(1320, fallback.width * 0.9), height: min(900, fallback.height * 0.9))
+    let centered = NSRect(x: fallback.midX - initial.width / 2, y: fallback.midY - initial.height / 2,
+                          width: initial.width, height: initial.height)
+    guard let frame = saved, !frame.isEmpty, !frame.isInfinite,
+          [frame.minX, frame.minY, frame.width, frame.height].allSatisfy({ $0.isFinite }) else { return centered }
+    // 跨屏窗口选取相交面积最大的屏幕；完全离屏则在当前屏幕居中，保留可容纳的尺寸。
+    func overlap(_ area: NSRect) -> CGFloat {
+        let rect = area.intersection(frame)
+        return rect.isNull ? 0 : rect.width * rect.height
+    }
+    let best = screens.filter { overlap($0) > 0 }.max { overlap($0) < overlap($1) }
+    let area = best ?? fallback
+    let width = min(max(640, frame.width), area.width)
+    let height = min(max(420, frame.height), area.height)
+    let x = best == nil ? area.midX - width / 2 : frame.minX
+    let y = best == nil ? area.midY - height / 2 : frame.minY
+    return NSRect(x: max(area.minX, min(x, area.maxX - width)),
+                  y: max(area.minY, min(y, area.maxY - height)), width: width, height: height)
+}
+
+// 使用正常层级的系统窗口。由显式打开命令恢复最小化，失焦时保持内容可见。
 final class CenterWindow: NSWindow {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
+    private let preferences = UserDefaults(suiteName: "local.task-board.window")
+    private let frameKey = "taskBoardFrame"
+
+    // 延迟展示，加载和布局不改变前台应用。系统按钮与原生拖动区域交给 AppKit 管理。
+    init() {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
+        title = "task board"
+        level = .normal
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        collectionBehavior = [.fullScreenPrimary]
+        restoreFrame(preferences?.string(forKey: frameKey).map(NSRectFromString))
+        NotificationCenter.default.addObserver(self, selector: #selector(screenLayoutChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    }
+
+    // 系统全屏时 AppKit 决定位置，避免使用全屏矩形覆盖普通窗口的偏好。
+    @objc func screenLayoutChanged() {
+        if !styleMask.contains(.fullScreen) && !isMiniaturized { restoreFrame(frame) }
+    }
+
+    // 屏幕坐标使用点，包含标题栏。显示器休眠时暂不修改原有尺寸。
+    private func restoreFrame(_ previous: NSRect?) {
+        guard let area = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
+        minSize = NSSize(width: min(640, area.width), height: min(420, area.height))
+        let target = visibleCenterFrame(previous, screens: NSScreen.screens.map(\.visibleFrame), fallback: area)
+        if target != frame { setFrame(target, display: false) }
+    }
+
+    // 仅持久化已展示的普通窗口，避免媒体预览、最小化和全屏污染下一次打开的位置。
+    func rememberFrame() {
+        guard isVisible, !isMiniaturized, !styleMask.contains(.fullScreen) else { return }
+        preferences?.set(NSStringFromRect(frame), forKey: frameKey)
+    }
 
     // 辅助窗口没有系统菜单栏，通过响应链保留输入框的复制、粘贴与撤销，关闭快捷键也只作用于最上层。
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags == .command, let key = event.charactersIgnoringModifiers?.lowercased() {
             if key == "w" {
-                (contentView as? Shade)?.page?.evaluateJavaScript("window.dismissTaskBoard?.()")
+                (contentView as? WKWebView)?.evaluateJavaScript("window.dismissTaskBoard?.()")
                 return true
             }
+            if key == "m" { performMiniaturize(nil); return true }
             let actions = ["a": "selectAll:", "c": "copy:", "v": "paste:", "x": "cut:", "z": "undo:"]
             if let action = actions[key], NSApp.sendAction(NSSelectorFromString(action), to: nil, from: self) { return true }
         }
@@ -21,39 +77,6 @@ final class CenterWindow: NSWindow {
     }
 }
 
-// 只接收窗口范围内的点击，不监听全局鼠标或键盘。
-final class Shade: NSView {
-    weak var page: WKWebView?
-    override func mouseDown(with event: NSEvent) {
-        page?.evaluateJavaScript("window.dismissTaskBoard?.()")
-    }
-}
-
-// 通过 Orca 进程标识和可见窗口矩形定位，既不截屏也不读取窗口标题。无法定位时使用当前屏幕。
-func centerFrame() -> NSRect {
-    let screens = NSScreen.screens
-    let height = screens.first?.frame.maxY ?? 0
-    let owners = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "com.stablyai.orca").map(\.processIdentifier))
-    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-    for row in windows {
-        guard let pid = row[kCGWindowOwnerPID as String] as? Int32, owners.contains(pid),
-              row[kCGWindowLayer as String] as? Int == 0, let raw = row[kCGWindowBounds as String] as? NSDictionary,
-              let rect = CGRect(dictionaryRepresentation: raw), rect.width > 450, rect.height > 320 else { continue }
-        let frame = NSRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height)
-        // 横跨多个显示器时取相交面积最大的屏幕，避免错误覆盖另一块屏幕。
-        let overlap = { (screen: NSScreen) -> CGFloat in
-            let rect = screen.frame.intersection(frame)
-            return rect.width * rect.height
-        }
-        if let screen = screens.max(by: { overlap($0) < overlap($1) }) {
-            let visible = screen.visibleFrame.intersection(frame)
-            if visible.width > 450 && visible.height > 320 { return visible }
-        }
-    }
-    return (screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main)?.visibleFrame ?? .zero
-}
-
-// 独立窗口没有 task board 的脚本桥。媒体只存在于非持久页面的内存中，退出时由 WebKit 释放。
 final class MediaWindow: NSWindow, NSWindowDelegate, WKNavigationDelegate {
     let page: WKWebView
     weak var owner: Center?
@@ -72,7 +95,7 @@ final class MediaWindow: NSWindow, NSWindowDelegate, WKNavigationDelegate {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         page = WKWebView(frame: .zero, configuration: config)
-        let area = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }?.visibleFrame ?? centerFrame()
+        let area = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 900, height: 600)
         super.init(contentRect: area.insetBy(dx: 18, dy: 28), styleMask: [.titled, .closable, .resizable, .miniaturizable],
                    backing: .buffered, defer: false)
         isReleasedWhenClosed = false
@@ -182,9 +205,11 @@ final class MediaWindow: NSWindow, NSWindowDelegate, WKNavigationDelegate {
 
 // 页面只有内联资源。所有消息都来自主文档，通讯仅使用子进程管道，退出时不保留网页存储或历史。
 final class Center: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate, NSWindowDelegate {
-    let window = CenterWindow(contentRect: centerFrame(), styleMask: [.borderless], backing: .buffered, defer: false)
+    let window = CenterWindow()
     var preview: MediaWindow?
     var serial = 0
+    private var jiraRequest: Int?
+    private var jiraAuthorization: String?
     var replies: [Int: (Any?, String?) -> Void] = [:]
     var loaded = false
     let page: WKWebView
@@ -196,21 +221,9 @@ final class Center: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDeleg
         super.init()
         page.configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "taskBoard")
         page.navigationDelegate = self
-        window.title = "task board"
         window.delegate = self
-        window.isReleasedWhenClosed = false
-        window.isOpaque = false
-        window.backgroundColor = NSColor.black.withAlphaComponent(0.32)
-        window.hasShadow = false
-        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        let shade = Shade(frame: NSRect(origin: .zero, size: window.frame.size))
-        shade.page = page
-        window.contentView = shade
-        fitPage()
-        page.wantsLayer = true
-        page.layer?.cornerRadius = 14
-        page.layer?.masksToBounds = true
-        shade.addSubview(page)
+        // 让看板填满系统内容区，用户调整窗口大小时由 WebKit 自动重排。
+        window.contentView = page
     }
 
     // 仅允许首次内联加载。外部链接需要系统确认，不能替换带有任务桥的文档。
@@ -221,21 +234,23 @@ final class Center: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDeleg
         decisionHandler(allowed ? .allow : .cancel)
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { NSApp.terminate(nil) }
-    func windowWillClose(_ notification: Notification) { NSApp.terminate(nil) }
-    // 预热后用户可能移动 Orca 窗口或切换显示器，重新定位时同步更新内容区域。
-    func fitPage() {
-        let area = window.contentView?.bounds ?? window.frame
-        let width = min(1520, area.width - min(100, area.width * 0.07))
-        let height = min(1100, area.height - min(90, area.height * 0.09))
-        page.frame = NSRect(x: (area.width-width)/2, y: (area.height-height)/2, width: width, height: height).integral
+    // 关闭只收起看板，继续处理已交给 worker 的请求，并保留当前任务和筛选。
+    func windowWillClose(_ notification: Notification) {
+        jiraRequest = nil
+        jiraAuthorization = nil
+        window.rememberFrame()
+        page.pauseAllMediaPlayback()
+        page.evaluateJavaScript("window.dispatchEvent(new Event('center-closed'))")
     }
+    // 移动、调整大小和手动恢复时同步外框，不依赖进程退出才保存。
+    func windowDidMove(_ notification: Notification) { window.rememberFrame() }
+    func windowDidResize(_ notification: Notification) { window.rememberFrame() }
+    func windowDidDeminiaturize(_ notification: Notification) { window.screenLayoutChanged() }
 
+    // 仅处理手动入口发来的展示消息。重复打开时复用页面和未结束的请求。
     func show() {
-        let frame = centerFrame()
-        if frame != window.frame {
-            window.setFrame(frame, display: false)
-            fitPage()
-        }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.screenLayoutChanged()
         if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
@@ -251,8 +266,7 @@ final class Center: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDeleg
               let name = body["name"] as? String, replies.count < 128 else { replyHandler(nil, "invalid"); return }
         // 收起时保留渲染好的列表，避免下一次打开重新编译脚本和启动 WebKit。
         if name == "dismiss" {
-            window.orderOut(nil)
-            if NSApp.isActive && preview == nil { NSApp.hide(nil) }
+            window.close()
             replyHandler(NSNull(), nil)
             return
         }
@@ -265,6 +279,16 @@ final class Center: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDeleg
             guard let value = body["input"] as? String, let url = URL(string: value),
                   ["https","http"].contains(url.scheme), let host = url.host, url.user == nil, url.password == nil else {
                 replyHandler(nil, "invalid"); return
+            }
+            // 只接受本次手动请求由 worker 签发的单次地址。普通工单链接仍需用户确认。
+            if value == jiraAuthorization && value.hasPrefix("https://auth.atlassian.com/authorize?") {
+                jiraAuthorization = nil
+                replyHandler(window.isVisible && NSWorkspace.shared.open(url), nil)
+                return
+            }
+            if host == "auth.atlassian.com" && url.path == "/authorize" {
+                replyHandler(false, nil)
+                return
             }
             let alert = NSAlert()
             alert.messageText = "在浏览器中打开链接？"
@@ -280,6 +304,8 @@ final class Center: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDeleg
         guard var data = try? JSONSerialization.data(withJSONObject: request), data.count < 1048576 else {
             replyHandler(nil, "invalid"); return
         }
+        if name == "jira-start" { jiraRequest = serial; jiraAuthorization = nil }
+        if name == "jira-cancel" { jiraRequest = nil; jiraAuthorization = nil }
         replies[serial] = replyHandler
         data.append(10)
         FileHandle.standardOutput.write(data)
@@ -307,6 +333,11 @@ final class Center: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDeleg
             return
         }
         if let id = result["id"] as? Int, let reply = replies.removeValue(forKey: id) {
+            if id == jiraRequest {
+                jiraRequest = nil
+                if let response = result["value"] as? [String: Any], response["ok"] as? Bool == true,
+                   let value = response["value"] as? [String: Any] { jiraAuthorization = value["url"] as? String }
+            }
             if result["ok"] as? Bool == true { reply(result["value"] ?? NSNull(), nil) }
             else { reply(nil, "unavailable") }
         }

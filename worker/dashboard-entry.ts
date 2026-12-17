@@ -5,10 +5,10 @@ import * as z from 'zod'
 import { mediaMime, MAX_BYTES } from './tapd/tapd-media-preview'
 import type { PluginWorkerOrcaApi } from './plugin-worker-api'
 
-// 浮窗只复用 task board 已有的业务入口，不开放通用宿主调用、密钥读写、终端或任意文件接口。
+// 窗口只复用 task board 已有的业务入口，不开放通用宿主调用、密钥读写、终端或任意文件接口。
 const methods = new Set([
   'center-list', 'center-slice', 'center-daily', 'center-project', 'connection', 'projects', 'item', 'members', 'edit', 'status-options', 'status-change',
-  'source-connect', 'source-projects', 'source-select', 'source-item', 'source-members', 'source-update', 'source-status-options',
+  'jira-start', 'jira-next', 'jira-cancel', 'source-connect', 'source-projects', 'source-select', 'source-item', 'source-members', 'source-update', 'source-status-options',
   'custom-tasks', 'custom-attachments', 'workspace-states', 'workspace-merges', 'workspaces', 'open-workspace',
   'orca-projects', 'local-workspaces', 'codex-models', 'start-workspace', 'retry-chat',
   'media-list', 'media-cancel', 'image-preview', 'image-preview-chunk', 'attachment-preview', 'video-cover', 'video-preview',
@@ -57,10 +57,10 @@ export function dashboardBridge(host: PluginWorkerOrcaApi) {
 
 /** 同一 worker 仅维护一个原生 task board。入口不依赖当前仓库，不打开编辑器、不在项目内生成文件。 */
 export function dashboardCommand(request: Request) {
-  const failed = '无法打开 task board 浮窗，请检查本机 Swift 环境和插件安装。'
+  const failed = '无法打开 task board 窗口，请检查本机 Swift 环境和插件安装。'
   let current: ReturnType<typeof create> | undefined
   let opening: Promise<string | undefined> | undefined
-  // 独立媒体窗口复用预热进程，传输凭据只存在于本次管道。更换窗口或进程时旧回执失效。
+  // 独立媒体窗口复用按需启动的进程，传输凭据只存在于本次管道。更换窗口或进程时旧回执失效。
   let playback: { transfer: string; index: number; size: number; mime: string } | undefined
   let pending: ((ok: boolean) => void) | undefined
   function create() {
@@ -71,7 +71,7 @@ export function dashboardCommand(request: Request) {
       cwd: '/', shell: false, stdio: ['pipe', 'pipe', 'ignore'],
       env: { HOME, TMPDIR, LANG, PATH: '/usr/bin:/bin:/usr/sbin:/sbin' }
     })
-    // 预热的窗口不能阻止宿主退出。父进程结束后子进程通过管道 EOF 自行退出。
+    // 独立窗口不能阻止宿主退出。父进程结束后子进程通过管道 EOF 自行退出。
     child.unref?.()
     for (const stream of [child.stdin, child.stdout]) {
       if ('unref' in stream && typeof stream.unref === 'function') stream.unref()
@@ -126,14 +126,9 @@ export function dashboardCommand(request: Request) {
     return session
   }
 
-  // 初始化与来源同步并行。就绪只代表页面已载入，只有用户触发命令才展示浮窗。
-  if (process.platform === 'darwin') {
-    try { current = create() } catch { /* 后台不可用时保留点击重试入口。 */ }
-  }
-
-  /** 点击发生在预热期间时共用同一次启动，不重复抢焦点。 */
+  /** 仅手动打开时创建原生进程。连续点击共用一次启动，后台查询和更新不会创建窗口。 */
   async function show() {
-    if (process.platform !== 'darwin') return 'task board 浮窗目前支持 macOS。'
+    if (process.platform !== 'darwin') return 'task board 窗口目前支持 macOS。'
     try {
       const session = current ??= create()
       if (!await session.ready || current !== session) return failed

@@ -45,7 +45,7 @@ function reference(session: Session, payload: z.infer<typeof task>) {
 }
 
 export default function activate(host: PluginWorkerOrcaApi): void {
-  // 浮窗与侧栏共用同一个 worker，保持连接、派发锁及工作区回执一致。
+  // 独立窗口与侧栏共用同一个 worker，保持连接、派发锁及工作区回执一致。
   const { orca, request, invoke } = dashboardBridge(host)
   const mediaPreview = createTapdMediaPreview()
   const todos = createTapdTodoList()

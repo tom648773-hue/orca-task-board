@@ -1,4 +1,4 @@
-import { announce, button, byId, errors, externalLink, node, request, tapd } from './view.mjs'
+import { announce, button, byId, errors, externalLink, node, request, tapd, statusText } from './view.mjs'
 import { assigneeField } from './assignee.mjs'
 import { statusField } from './task-edits.mjs'
 import { loadAttachments, resetMedia } from './media.mjs'
@@ -22,10 +22,19 @@ export function createDetail({ changed, describe, edited, editCustom }) {
   const messages = new Map()
   let selected
   let generation = 0
+  let loaded
+  let queued
+  let checking = false
+  let revision = 0
+  const dialog = byId('task-dialog')
+  const pane = byId('detail')
 
   /** 退出详情弹窗时停止媒体播放，使旧详情、关联检查和异步结果不能抢回当前焦点。 */
   function clear() {
     generation++
+    revision++
+    checking = false
+    loaded = queued = null
     selected = null
     if (byId('launch-dialog').open) byId('launch-dialog').close()
     byId('dispatch').replaceChildren()
@@ -43,7 +52,7 @@ export function createDetail({ changed, describe, edited, editCustom }) {
   /** 详情只展示任务与操作入口。已有回执时优先显示关联，禁止直接重复发送。 */
   async function renderLaunch(row, task, version) {
     const ref = reference(row)
-    const current = () => generation === version
+    const current = () => generation === version && dialog.open
     actions.replaceChildren(node('small', '正在检查工作区…'))
     if (pending.has(row.key)) {
       actions.replaceChildren(node('p', '正在后台派发给 Codex…'))
@@ -55,7 +64,7 @@ export function createDetail({ changed, describe, edited, editCustom }) {
     if (!current()) return
     const { links, attempt, code } = snapshot
     actions.replaceChildren()
-    if (row.source === 'custom') actions.append(button('编辑任务', () => editCustom(row), 'edit-custom'))
+    if (row.source === 'custom') actions.append(button('编辑任务', () => editCustom(selected), 'edit-custom'))
     // 合并状态独立于聊天送达提示，重新打开详情时读取后台队列的真实结果。
     if (repairLabels[snapshot.repairStatus]) actions.append(node('p', repairLabels[snapshot.repairStatus], 'feedback'))
     const message = messages.get(row.key)
@@ -83,8 +92,11 @@ export function createDetail({ changed, describe, edited, editCustom }) {
     const retry = !code && attempt?.stage === 'retry' ? attempt : null
     const trigger = button(retry ? '重试发送' : code ? '重新创建工作区' : '创建工作区', () => {
       // 弹窗关闭后保留本次参考草稿，自定义任务编辑后则重新载入已保存的文件列表。
+      if (!current()) return
+      row = selected
+      task = loaded
       let draft = drafts.get(row.key)
-      if (!draft || draft.version !== row.version) {
+      if (!draft || (row.source === 'custom' && draft.version !== row.version)) {
         draft = { version: row.version, items: new Map((row.source === 'custom' ? row.attachments ?? [] : []).map(item => [item.id, item])) }
         drafts.set(row.key, draft)
       }
@@ -118,8 +130,115 @@ export function createDetail({ changed, describe, edited, editCustom }) {
         pending.delete(row.key)
         changed()
         // 只查询关联状态，不自动再次发送。用户切走后不会被导航回旧工单。
-        if (byId('task-dialog').open && selected?.key === row.key) void show(selected)
+        if (dialog.open && selected?.key === row.key && loaded) void renderLaunch(selected, loaded, generation)
       }
+    }
+  }
+
+  // 后台只更新发生变化的详情。编辑、选取文字、媒体预览和派发期间暂存最新版本，避免打断当前操作。
+  function occupied() {
+    const selection = window.getSelection()
+    return byId('launch-dialog').open || byId('custom-dialog').open || byId('media-viewer').open ||
+      summary.querySelector('.assignee-picker:not([hidden]), select[aria-label="选择目标状态"], :scope > .bar > button:disabled') ||
+      (selection && !selection.isCollapsed && pane.contains(selection.anchorNode))
+  }
+
+  function update(row, force = false) {
+    if (!dialog.open || selected?.key !== row.key) return
+    if (force && loaded) {
+      summary.querySelectorAll(':scope > .bar, :scope > small').forEach(item => item.remove())
+      editors(row, loaded, summary.querySelector('a'))
+    }
+    if (!force && (queued ?? selected).version === row.version) return
+    revision++
+    queued = row
+    void flush()
+  }
+
+  async function flush() {
+    if (!dialog.open || !loaded || !queued || checking || occupied()) return
+    const row = queued
+    const requestId = revision
+    const version = generation
+    checking = true
+    try {
+      const task = await read(row)
+      if (version !== generation || requestId !== revision || !dialog.open || occupied()) return
+      queued = null
+      const scroll = pane.scrollTop
+      const before = loaded
+      loaded = task
+      selected = row
+      const heading = summary.querySelector('h2')
+      if (heading.textContent !== (task.title || row.number)) heading.textContent = task.title || row.number
+      const info = [row.project.name, task.modified].filter(Boolean).join('  ·  ')
+      if (heading.nextElementSibling.textContent !== info) heading.nextElementSibling.textContent = info
+      if ((statusText(row.kind, row) || '') !== summary.firstElementChild.querySelector('.pill')?.textContent) {
+        summary.firstElementChild.replaceWith(describe(row))
+      }
+      if (row.source === 'custom') summary.querySelector('small').textContent = '优先级 · ' + row.priority
+      else if (['status', 'assignee', 'modified', 'editVersion', 'canEdit'].some(key => before[key] !== task[key]) ||
+          JSON.stringify(before.assigneeIds) !== JSON.stringify(task.assigneeIds)) {
+        const focus = summary.contains(document.activeElement) ? document.activeElement : null
+        const toggle = focus?.classList.contains('assignee-toggle')
+        const status = focus?.textContent === '改状态'
+        summary.querySelectorAll(':scope > .bar, :scope > small').forEach(item => item.remove())
+        editors(row, task, summary.querySelector('a'))
+        if (toggle || status) summary.querySelector(toggle ? '.assignee-toggle' : ':scope > .bar:last-of-type button')?.focus({ preventScroll: true })
+      }
+      if (task.description !== before.description || (row.source === 'custom' &&
+          JSON.stringify(row.attachments) !== JSON.stringify(before.attachments))) {
+        if (row.source === 'tapd') resetMedia()
+        description.replaceChildren()
+        body(row, task)
+      }
+      pane.scrollTop = scroll
+    } catch {
+      if (version === generation && requestId === revision && dialog.open) {
+        queued = null
+        announce('详情更新失败，仍显示原内容。请重新打开核对。', 'error')
+      }
+    } finally {
+      if (version === generation) {
+        checking = false
+        if (requestId !== revision) void flush()
+      }
+    }
+  }
+  const resume = () => { if (queued) queueMicrotask(flush) }
+  document.addEventListener('selectionchange', resume)
+  dialog.addEventListener('click', resume)
+  for (const name of ['launch-dialog', 'custom-dialog', 'media-viewer']) byId(name).addEventListener('close', resume)
+
+  async function read(row) {
+    const task = row.source === 'custom' ? row : row.source === 'tapd' ? await tapd('item', reference(row))
+      : await tapd('source-item', { provider: row.source, projectId: row.project.id, id: row.id })
+    if (!task || task.id !== row.id) throw new Error(errors['not-found'])
+    return task
+  }
+
+  function editors(row, task, link = null) {
+    const ref = reference(row)
+    const saved = value => edited(row, value)
+    const owner = node('div', '', 'bar')
+    owner.append(node('small', '负责人'), assigneeField(ref, task, saved, action => action()))
+    summary.insertBefore(owner, link)
+    if (row.source === 'tapd' || task.canEdit) summary.insertBefore(statusField(ref, task, saved), link)
+    else if (row.source === 'github') summary.insertBefore(node('small', '匿名访问仅供浏览，编辑需添加具有 Issues 写入权限的令牌。'), link)
+  }
+
+  function body(row, task) {
+    description.append(node('h3', '描述'))
+    if (row.source === 'tapd') {
+      const ref = reference(row)
+      description.append(richText(task.description, task.url, ref))
+      void loadAttachments(ref)
+    } else description.append(node('p', task.description || '暂无描述。', 'text-block'))
+    if (row.source === 'custom' && row.attachments?.length) {
+      const list = node('div', '', 'stack separator')
+      list.append(node('h3', '附件'))
+      for (const item of row.attachments) list.append(node('span', (item.kind === 'folder' ? '文件夹 · ' : '文件 · ') + item.name))
+      description.append(list)
     }
   }
 
@@ -131,11 +250,9 @@ export function createDetail({ changed, describe, edited, editCustom }) {
     byId('detail').scrollTop = 0
     summary.append(describe(row), node('h2', row.title || row.number), node('p', '正在读取详情…', 'muted'))
     try {
-      const ref = reference(row)
-      const task = row.source === 'custom' ? row : row.source === 'tapd' ? await tapd('item', ref)
-        : await tapd('source-item', { provider: row.source, projectId: row.project.id, id: row.id })
-      if (version !== generation) return
-      if (!task || task.id !== row.id) throw new Error(errors['not-found'])
+      const task = await read(row)
+      if (version !== generation || !dialog.open) return
+      loaded = task
       const link = task.url && externalLink(task.url)
       if (link) link.textContent = '查看原工单 ↗'
       summary.replaceChildren(describe(row), node('h2', task.title || row.number),
@@ -143,27 +260,11 @@ export function createDetail({ changed, describe, edited, editCustom }) {
       if (row.source === 'custom') {
         summary.append(node('small', '优先级 · ' + row.priority))
       } else {
-        // 使用来源回读的值，保留 task board 的卡片标识，切走后不抢回焦点。
-        const saved = value => edited(row, value)
-        const owner = node('div', '', 'bar')
-        owner.append(node('small', '负责人'), assigneeField(ref, task, saved, action => action()))
-        summary.append(owner)
-        if (row.source === 'tapd' || task.canEdit) summary.append(statusField(ref, task, saved))
-        else if (row.source === 'github') summary.append(node('small', '匿名访问仅供浏览，编辑需添加具有 Issues 写入权限的令牌。'))
+        editors(row, task)
       }
       if (link) summary.append(link)
-      description.append(node('h3', '描述'))
-      if (row.source === 'tapd') {
-        description.append(richText(task.description, task.url, ref))
-        void loadAttachments(ref)
-      } else description.append(node('p', task.description || '暂无描述。', 'text-block'))
-      // 自定义任务的本机附件只列出名称，派发范围在独立窗口确认。
-      if (row.source === 'custom' && row.attachments?.length) {
-        const list = node('div', '', 'stack separator')
-        list.append(node('h3', '附件'))
-        for (const item of row.attachments) list.append(node('span', (item.kind === 'folder' ? '文件夹 · ' : '文件 · ') + item.name))
-        description.append(list)
-      }
+      body(row, task)
+      resume()
       await renderLaunch(row, task, version)
     } catch (error) {
       if (version !== generation) return
@@ -171,5 +272,5 @@ export function createDetail({ changed, describe, edited, editCustom }) {
       actions.replaceChildren(node('p', failure(error)), button('重新检查', () => void show(row)))
     }
   }
-  return { show, clear, pending, messages, selected: () => selected }
+  return { show, update, clear, pending, messages, selected: () => selected }
 }

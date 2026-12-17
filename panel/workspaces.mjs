@@ -21,9 +21,10 @@ export function canMergeRepair(project, kind, isBug) {
   return defect && project?.hostId === 'local' && project.mergeEnabled === true
 }
 export const repairLabels = {
-  waiting: '等待修复验证', queued: '排队合并', merging: '正在合并', merged: '已合并 · 已保留工作区',
+  waiting: '等待修复验证，等待授权或答复期间会继续检查', queued: '排队合并', merging: '正在合并', merged: '已合并 · 已保留工作区',
+  conflict: '基准与修复存在冲突，已停止自动合并，请人工处理。',
   paused: '自动合并暂停，请核实工作区、基线和合并工具',
-  unverified: '修复未确认，已暂停自动合并', uncertain: '合并结果待核实，请检查本地基线和冲突'
+  unverified: '自动合并已暂停，未核实会话或验证回执。请检查测试结果和提交号。', uncertain: '合并结果待核实，请检查本地基线和冲突'
 }
 
 /** 工单和参考资料都是排查线索。参考留空时沿用原首条消息，重试也按同样的预算组装。 */

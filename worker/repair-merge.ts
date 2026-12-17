@@ -7,6 +7,7 @@ import * as z from 'zod'
 import { repairChat } from './codex-chat'
 import type { PluginWorkerOrcaApi } from './plugin-worker-api'
 
+const conflict = Symbol('repair-conflict')
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const commit = z.string().regex(/^[a-f0-9]{40}$/)
@@ -19,7 +20,7 @@ type Attempt = {
 }
 const record = z.object({
   id: z.uuid(), created: z.number(), sessionChecked: z.boolean().optional(), chat: digest.optional(), tip: commit.optional(),
-  phase: z.enum(['waiting', 'queued', 'merging', 'merged', 'unverified', 'paused', 'uncertain'])
+  phase: z.enum(['waiting', 'queued', 'merging', 'merged', 'unverified', 'conflict', 'paused', 'uncertain'])
 })
 type Record = z.infer<typeof record>
 // 本机 CLI 的 JSON 返回裸 UUID，部分版本带选择器前缀。统一后再比较，禁止其他字符串进入命令行。
@@ -62,7 +63,7 @@ async function command(orca: PluginWorkerOrcaApi, attempt: Attempt, verified?: {
   const { HOME, USER, TMPDIR, LANG, ORCA_USER_DATA_PATH } = process.env
   const tool = join(homedir(), '.local', 'bin', 'task-board-merge')
   // 固定程序和参数，不传入工单或模型回复。禁止 Git 网络传输和持有外部索引配置。
-  return new Promise<string>((resolve, reject) => {
+  return new Promise<string | typeof conflict>((resolve, reject) => {
     const child = processes.execFile(tool, [verified ? '--merge-verified' : '--plan-verified'], {
       cwd: rows[0].path, shell: false, timeout: verified ? 1_800_000 : 15_000, maxBuffer: 256 * 1024,
       env: { HOME, USER, TMPDIR, LANG, ORCA_USER_DATA_PATH, TASK_BOARD_REPAIR_WORKSPACE: selector,
@@ -72,7 +73,9 @@ async function command(orca: PluginWorkerOrcaApi, attempt: Attempt, verified?: {
         ...(verified ? { TASK_BOARD_REPAIR_SCOPE: verified.plan.scope, TASK_BOARD_REPAIR_PARENT: verified.plan.parent,
           TASK_BOARD_REPAIR_TIP: verified.tip } : {}) }
     }, (error, stdout) => {
-      if (error) reject(new Error('合并工具未确认完成'))
+      // 用户工具必须在写入前停止并明确报告冲突，其他异常一律按结果未知处理。
+      if (verified && error?.code === 3 && stdout.trim() === 'REPAIR_CONFLICT') resolve(conflict)
+      else if (error) reject(new Error('合并工具未确认完成'))
       else resolve(stdout.trim())
     })
     child.stdin?.end()
@@ -81,7 +84,10 @@ async function command(orca: PluginWorkerOrcaApi, attempt: Attempt, verified?: {
 
 /** 工作区初始化异常时仍可派发普通修复，但不授权自动提交或合并。 */
 export async function prepareRepair(orca: PluginWorkerOrcaApi, attempt: Attempt) {
-  try { return repairPlan.parse(JSON.parse(await command(orca, attempt))) } catch { return null }
+  try {
+    const plan = await command(orca, attempt)
+    return typeof plan === 'string' ? repairPlan.parse(JSON.parse(plan)) : null
+  } catch { return null }
 }
 
 /** 只核对唯一会话最后的助手消息，忽略历史正文、工具输出和用户引用。结束一轮本身不表示修复成功。 */
@@ -93,11 +99,12 @@ async function inspect(attempt: Attempt, job: Record) {
   // 保留旧版会话摘要，列表与读取接口即便前缀不同也必须对应同一个会话。
   const chat = hash('orca_session_id:' + agent.orcaSessionId)
   if (hash(agent.worktreeId) !== attempt.repair.workspace || (job.chat && job.chat !== chat)) return { chat, stop: true }
-  if (agent.state === 'working') return { chat }
+  // 等待授权或人工答复的会话仍可能继续同一轮，保持只读轮询。只有最终完成且回执匹配才可排队。
+  if (['working', 'blocked', 'waiting'].includes(agent.state)) return { chat }
   if (agent.state !== 'done') return { chat, stop: true }
   const history = z.object({ orcaSessionId: session.pipe(z.literal(agent.orcaSessionId)), kind: z.literal('chat'),
     agent: z.literal('codex'), state: z.string(), entries: z.array(z.unknown()) }).parse(await repairChat('read', agent.orcaSessionId))
-  if (history.state === 'working') return { chat }
+  if (['working', 'waiting', 'blocked'].includes(history.state)) return { chat }
   const last = z.object({ kind: z.literal('message'), role: z.literal('assistant'), text: z.string() }).safeParse(history.entries.at(-1))
   const lines = last.success ? last.data.text.trim().split(/\r?\n/) : []
   const match = history.state === 'done' && /^验证通过[：:]\s*\S.+/.test(lines.at(-2) ?? '')
@@ -123,14 +130,23 @@ export function registerRepairs(orca: PluginWorkerOrcaApi, read: (key: string) =
     const saved = record.parse(await orca.storage.get('repair:' + key))
     if (saved.id !== job.id || saved.phase !== 'queued' || saved.tip !== job.tip) return
     const attempt = await read(key)
-    if (!attempt?.repair || !job.tip || job.id !== attempt.id || (await inspect(attempt, job)).tip !== job.tip) {
+    if (!attempt?.repair || !job.tip || job.id !== attempt.id || job.created > Date.now() || Date.now() - job.created > 24 * 60 * 60_000) {
+      await store(key, { ...job, phase: 'paused' })
+      return
+    }
+    const latest = await inspect(attempt, job)
+    if (!latest.stop && !latest.tip) {
+      await store(key, { ...job, phase: 'waiting' })
+      return
+    }
+    if (latest.tip !== job.tip) {
       await store(key, { ...job, phase: 'paused' })
       return
     }
     await store(key, { ...job, phase: 'merging' })
     const output = await command(orca, attempt, { plan: attempt.repair, tip: job.tip })
-    const confirmed = output.split(/\r?\n/).at(-1) === 'VERIFIED_MERGE ' + job.tip
-    await store(key, { ...job, phase: confirmed ? 'merged' : 'uncertain' })
+    const confirmed = output !== conflict && output.split(/\r?\n/).at(-1) === 'VERIFIED_MERGE ' + job.tip
+    await store(key, { ...job, phase: confirmed ? 'merged' : output === conflict ? 'conflict' : 'uncertain' })
     if (confirmed && attempt.workspace) {
       // 与手动合并使用同一个历史标识，快进、工作区切换和详情重开都显示同一结果。
       const marker = 'merged:' + hash(JSON.stringify([key, attempt.workspace.id]))
@@ -141,12 +157,12 @@ export function registerRepairs(orca: PluginWorkerOrcaApi, read: (key: string) =
   /** 每个任务最多进入串行队列一次。短暂不可用允许重查，只读重试不包含任何 Git 写操作。 */
   async function check(key: string, job: Record): Promise<{ key: string; ready: Record; finished: number } | undefined> {
     try {
-      if (Date.now() - job.created > 24 * 60 * 60_000) { await store(key, { ...job, phase: 'paused' }); return }
+      if (job.created > Date.now() || Date.now() - job.created > 24 * 60 * 60_000) { await store(key, { ...job, phase: 'paused' }); return }
       const attempt = await read(key)
       if (!attempt || attempt.id !== job.id) { active.delete(key); return }
       const result = await inspect(attempt, job)
       failures.delete(key)
-      if (result.stop || (job.tip && job.tip !== result.tip)) { await store(key, { ...job, phase: 'unverified' }); return }
+      if (result.stop || (job.tip && result.tip && job.tip !== result.tip)) { await store(key, { ...job, phase: 'unverified' }); return }
       if (!result.tip) {
         if (!job.chat) await store(key, { ...job, chat: result.chat })
         return
@@ -193,15 +209,7 @@ export function registerRepairs(orca: PluginWorkerOrcaApi, read: (key: string) =
       const saved = record.safeParse(await orca.storage.get(name))
       if (!saved.success || active.has(key)) continue
       const job = saved.data
-      // 旧版遇到裸 UUID 会在绑定会话前暂停。只给从未进入写入阶段的近期派发一次只读复查机会。
-      // 已有会话、提交、未确认送达或结果未知的任务均不恢复，后续仍须核对真实回执和 Git 基线。
-      if (job.phase === 'paused' && !job.sessionChecked && !job.chat && !job.tip &&
-          job.created <= Date.now() && Date.now() - job.created <= 24 * 60 * 60_000) {
-        const attempt = await read(key).catch(() => null)
-        if (attempt?.id === job.id && attempt.repair && attempt.stage === 'sent' && !attempt.existing) {
-          await store(key, { ...job, phase: 'waiting' })
-        }
-      }
+      // 暂停、未验证和冲突均为终态。升级或重启不得把这些历史记录重新排队。
       if (job.phase === 'merging') await store(key, { ...job, phase: 'uncertain' })
       if (job.phase === 'waiting' || job.phase === 'queued') active.set(key, job)
     }

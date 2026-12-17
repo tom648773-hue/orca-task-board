@@ -1,6 +1,6 @@
 /* global orca */
 import { announce, button, byId, errors, kinds, node, request, sourceOrder, statusText, tapd } from './view.mjs'
-import { mountSourceForm, configureSource, sourceInput } from './source-form.mjs'
+import { cancelJira, connectingJira, mountSourceForm, configureSource, sourceInput } from './source-form.mjs'
 import { createDetail, reference } from './dashboard-detail.mjs'
 import { projectPicker } from './project-picker.mjs'
 import { assigneeFilter, statusFilter } from './status-filter.mjs'
@@ -137,7 +137,9 @@ function controls() {
 const states = new Map()
 const detail = createDetail({ describe, editCustom: row => local.open(row), edited(row, saved) {
   // 先反映已确认的修改，再同步来源列表。来源刷新中也不能吞掉更新。
-  if (snapshot?.rows.includes(row)) {
+  const latest = snapshot?.rows.find(item => item.key === row.key)
+  if (latest) {
+    row = latest
     // 转交后的成员摘要由新快照生成，不能把旧成员的筛选标识套在新人身上。
     if (saved.assignee !== row.assignee || (saved.assigneeIds &&
         JSON.stringify(saved.assigneeIds) !== JSON.stringify(row.assigneeIds))) delete row.assigneeKeys
@@ -145,7 +147,7 @@ const detail = createDetail({ describe, editCustom: row => local.open(row), edit
     for (const key of ['status', 'statusLabel', 'assignee', 'modified']) row[key] = saved[key] ?? ''
     // 转交后可能已不符合筛选，关闭详情并更新列表。
     if (detail.selected()?.key === row.key) {
-      if (visible().includes(row)) void detail.show(row)
+      if (visible().includes(row)) detail.update(row, true)
       else taskDialog.close()
     }
     render()
@@ -174,7 +176,7 @@ const local = customTasks((rows, target) => {
   if (current?.source === 'custom') {
     const latest = rows.find(row => row.key === current.key)
     if (!latest) taskDialog.close()
-    else if (latest.version !== current.version) void detail.show(latest)
+    else detail.update(latest)
   }
   if (target && !taskDialog.open) {
     const tile = [...byId(view).querySelectorAll('.task')].find(item => item.dataset.key === target)
@@ -185,7 +187,7 @@ const local = customTasks((rows, target) => {
   }
 })
 const groupOf = row => view === 'board' ? board.laneOf(row) : phase(row)
-const sourceForm = mountSourceForm()
+const sourceForm = mountSourceForm(() => { void sync(true) })
 let setupSource = ''
 let connecting = false
 
@@ -329,7 +331,7 @@ function overview(rows, groups) {
   tasks.replaceChildren()
   appendCards(tasks, rows, row => card(row, 'line'), previous)
   tasks.scrollTop = offset
-  if (!rows.length) tasks.append(node('p', '暂无匹配任务', 'empty'))
+  if (!rows.length && byId('jira-sync-state').hidden) tasks.append(node('p', '暂无匹配任务', 'empty'))
   const distribution = byId('distribution')
   const ring = node('div', '', 'ring')
   ring.append(node('strong', String(rows.length)), node('small', '项任务'))
@@ -362,9 +364,13 @@ function overview(rows, groups) {
 
 /** 未连接与已连接但无任务分开处理。保持同一表单不受工作区轮询影响，跨来源立即清空。 */
 function setupGuide() {
+  // 后台重建快照会短暂缺少来源，保存成功的 reset 也可能早于回执。仅主动切换才撤销本窗口的登录。
+  if (filter === 'jira' && setupSource === 'jira' && connectingJira()) return true
   const selected = snapshot.sources.find(item => item.source === filter)
-  const next = selected?.state === 'disconnected' && ['jira', 'github'].includes(filter) ? filter : ''
+  const reconnect = selected?.authError === 'jira-reconnect'
+  const next = (selected?.state === 'disconnected' || reconnect) && ['jira', 'github'].includes(filter) ? filter : ''
   if (setupSource === next) return Boolean(next)
+  cancelJira()
   setupSource = next
   sourceForm.reset()
   sourceForm.hidden = true
@@ -373,17 +379,24 @@ function setupGuide() {
   if (!next) return false
   byId('setup-title').textContent = '连接 ' + sources[next]
   byId('setup-hint').textContent = next === 'jira'
-    ? '填写 Jira Cloud 站点、项目 Key、登录邮箱和 API 令牌，即可查看项目任务。'
+    ? reconnect ? errors['jira-reconnect'] : '在浏览器中授权，自动查找可访问的站点和项目。'
     : '公开仓库可匿名查看 Issues。私有仓库可使用本机 GitHub CLI 登录或个人访问令牌。'
   const start = byId('setup-start')
   start.textContent = '配置 ' + sources[next]
-  start.hidden = false
+  start.hidden = next === 'jira'
+  byId('source-cancel').hidden = next === 'jira'
+  if (next === 'jira') {
+    configureSource(next, reconnect ? { id: selected.projectId, name: selected.project, site: selected.site } : null)
+    sourceForm.hidden = false
+    byId('source-disconnect').hidden = true
+    return true
+  }
   start.onclick = () => {
     configureSource(next)
     sourceForm.hidden = false
     start.hidden = true
     byId('source-disconnect').hidden = true
-    sourceForm.querySelector(next === 'jira' ? '[name=site]' : '[name=repository]').focus()
+    sourceForm.querySelector('[name=repository]').focus()
   }
   return true
 }
@@ -391,14 +404,16 @@ function setupGuide() {
 /** 配置操作仅发生在用户提交时。跨来源的迟到回执只同步数据，不能覆盖新页面或保存失败的令牌。 */
 sourceForm.onsubmit = async event => {
   event.preventDefault()
-  if (connecting || !setupSource || sourceForm.hidden) return
+  if (connecting || !setupSource || sourceForm.hidden || byId('source-save').hidden) return
   const provider = setupSource
   const message = byId('setup-message')
   connecting = true
   sourceForm.inert = true
   message.textContent = '正在验证项目读取权限…'
   try {
-    await tapd('source-connect', { provider, ...sourceInput(provider), onlyIfMissing: true })
+    const prior = snapshot.sources.find(item => item.source === provider && item.authError === 'jira-reconnect')
+    await tapd('source-connect', { provider, ...sourceInput(provider),
+      ...(prior ? { replaceProject: prior.projectId } : { onlyIfMissing: true }) })
     if (setupSource === provider) {
       sourceForm.reset()
       message.textContent = '连接已保存，正在同步。'
@@ -413,6 +428,12 @@ sourceForm.onsubmit = async event => {
   }
 }
 byId('source-cancel').onclick = () => {
+  cancelJira()
+  if (setupSource === 'jira') {
+    const selected = snapshot.sources.find(item => item.source === 'jira')
+    configureSource('jira', selected?.authError ? { id: selected.projectId, name: selected.project, site: selected.site } : null)
+    return
+  }
   sourceForm.reset()
   sourceForm.hidden = true
   byId('setup-start').hidden = false
@@ -438,7 +459,7 @@ function render() {
     // 有权限缺口或同步错误时只在对应标签上提供详情，不重复占用任务列表上方的空间。
     const source = snapshot.sources.find(row => row.source === id)
     if (source && source.state !== 'ready') {
-      const reason = errors[source.cliError] || source.failures?.map(({ kind, code }) =>
+      const reason = errors[source.authError ?? source.cliError] || source.failures?.map(({ kind, code }) =>
         kinds[kind] + (failures[code] || '读取失败')).join('、') || connections[source.state]
       item.title = label + ' · ' + reason
       item.setAttribute('aria-description', reason)
@@ -452,6 +473,16 @@ function render() {
     return item
   }))
   const setup = setupGuide()
+  // 已保存但列表读取失败时保留项目切换入口。空工单和筛选结果为空都不是项目发现失败。
+  const jira = !setup && filter === 'jira' && snapshot.sources.find(item => item.source === 'jira')
+  const hint = byId('jira-sync-state')
+  hint.hidden = !jira || rows.length > 0 || !['offline', 'ready'].includes(jira.state)
+  if (!hint.hidden) {
+    hint.textContent = jira.state === 'offline'
+      ? 'Jira 工单同步失败。' + (errors[jira.authError] ?? '请稍后刷新。')
+      : snapshot.rows.some(row => row.source === 'jira') ? '当前筛选没有匹配的 Jira 工单，请检查搜索词和筛选条件。'
+      : '当前 Jira 项目没有可显示的工单，可点击项目名切换。'
+  }
   // 统计只属于单一远程项目，切换总览和看板时共用，列表过滤不改变全员数字。
   daily.update(snapshot, filter)
   document.querySelector('.filters').hidden = setup || !filter
@@ -571,8 +602,9 @@ async function loadSources(refresh) {
       // 只在当前来源返回后判断工单是否离开筛选范围，慢来源不能导致已打开的详情误关。
       if (current && sources.some(item => item.source === current.source)) {
         const latest = visible().find(row => row.key === current.key)
-        if (!latest) taskDialog.close()
-        else if (refresh || current.version !== latest.version) void detail.show(latest)
+        const source = sources.find(item => item.source === current.source)
+        if (latest) detail.update(latest)
+        else if (!data.pending && !source.incomplete && !['offline', 'partial'].includes(source.state)) taskDialog.close()
       }
       const project = sources.find(row => row.source === 'tapd')
       byId('synced').textContent = data.pending ? '正在同步…' : project?.incomplete ? 'TAPD 未同步完整，请刷新' :
@@ -594,7 +626,7 @@ async function loadSources(refresh) {
 }
 
 /**
- * 原生浮窗直接关闭，独立预览保留展开入口。已经交给 worker 的任务不依赖窗口存活。
+ * 原生窗口直接关闭，独立预览保留展开入口。已经交给 worker 的任务不依赖窗口存活。
  * 外部点击要求起点与终点均在遮罩，拖动卡片、拖选文本、操作原生选择窗不会误关父层。
  */
 function setupDismissal() {
@@ -664,7 +696,7 @@ function setupDismissal() {
   }
 }
 
-/** 独立浮窗无需文档。兼容可提供文档的离线预览环境。 */
+/** 独立窗口无需文档。兼容可提供文档的离线预览环境。 */
 async function start() {
   await orca.document?.get()
   const [saved, display] = await Promise.all([viewKey, displayKey].map(key => orca.storage.get(key).catch(() => null)))
@@ -693,11 +725,16 @@ async function start() {
     render()
   }
   await loadFilters({ sources: [localSource] })
-  // 常驻页面在显示前已有任务。打开时只异步核对快照与工作区状态，不清空现有列表。
+  // 系统关闭按钮可跳过页面内的关闭逻辑，复用窗口前也要清理未提交的来源表单。
+  window.addEventListener('center-closed', () => {
+    picker.close()
+    if (!sourceForm.hidden) byId('source-cancel').click()
+  })
+  // 复用窗口时异步核对快照与工作区状态，不清空现有列表。
   window.addEventListener('center-shown', () => { daily.rollover(); void sync() })
   window.addEventListener('center-updated', () => { void sync() })
   window.addEventListener('center-reset', () => {
-    // 换项目、退出或更换账号时立即撤掉旧数据，即使浮窗当前不可见。
+    // 换项目、退出或更换账号时立即撤掉旧数据，即使窗口当前不可见。
     daily.clear()
     sourceGeneration++
     stateGeneration++

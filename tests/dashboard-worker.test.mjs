@@ -146,6 +146,7 @@ test('任务模块拒绝访问时保留缺陷，区分参数与权限并隔离�
 test('浮窗先展示已就绪来源，后台更新可取上次快照，切换项目撤回旧批次', async t => {
   const { config, call, windows } = fixture(t)
   const gate = config.githubGate = Promise.withResolvers()
+  const initial = call('center-list')
   // 等待本轮其他来源完成，GitHub 由测试主动放行，无需依赖网络计时。
   await setImmediate()
   const partial = await call('center-list', { progressive: true })
@@ -154,6 +155,7 @@ test('浮窗先展示已就绪来源，后台更新可取上次快照，切换�
   const next = call('center-list', { progressive: true, revision: partial.revision })
   gate.resolve()
   const full = await next
+  await initial
   assert.equal(full.rows.length, 3)
   assert.equal(full.pending, undefined)
   await call('center-list')
@@ -169,12 +171,11 @@ test('浮窗先展示已就绪来源，后台更新可取上次快照，切换�
   assert.notEqual((await call('center-list')).revision, cached.revision)
 })
 
-test('预热不会弹出或收起侧栏，点击才显示，连续点击复用同一窗口', { skip: process.platform !== 'darwin' }, async t => {
+test('启动时无原生进程，点击才显示，连续点击复用同一窗口', { skip: process.platform !== 'darwin' }, async t => {
   const { open, windows, actions } = fixture(t)
   await setImmediate()
-  assert.equal(windows.length, 1)
+  assert.equal(windows.length, 0)
   const shows = () => windows[0].responses.filter(row => row.show).length
-  assert.equal(shows(), 0)
   assert.deepEqual(actions, [])
   await Promise.all([open(), open()])
   assert.equal(shows(), 1)
@@ -394,7 +395,6 @@ test('GitHub 按实际关闭事件统计本人和其他人，排除 PR 和不计
 // 使用模拟原生窗口逐块确认，校验伪造格式、乱序、过期回执和关窗后续传。
 test('独立媒体窗口仅转交校验通过的字节，首块确认后才允许续传', { skip: process.platform !== 'darwin' }, async t => {
   const { call, windows } = fixture(t)
-  const { child, responses } = windows[0]
   const block = Buffer.alloc(384 * 1024)
   block.write('ftypisom', 4)
   const transfer = 'a'.repeat(32)
@@ -405,7 +405,9 @@ test('独立媒体窗口仅转交校验通过的字节，首块确认后才允�
   }) + '\n')
   assert.equal((await call('media-window', { ...first, mime: 'image/png' })).ok, false)
   assert.equal((await call('media-window', next)).ok, false)
+  // 首个手动预览请求才会创建模拟管道。
   const opened = call('media-window', first)
+  const { child, responses } = windows[0]
   await setImmediate()
   assert.equal(responses.findLast(row => row.preview).preview.last, false)
   assert.equal(responses.findLast(row => row.preview).preview.position, 8)
@@ -447,12 +449,15 @@ test('TAPD 首屏可用后自动读完所有模块，跨桥分块还原完整项
     return projectPage(url, { '/bugs': 1205, '/stories': 201, '/tasks': 200 }[url.pathname])
   })
   await setImmediate()
+  assert.equal(calls.length, 0)
+  const initial = call('center-list')
+  await setImmediate()
   const early = await call('center-list', { progressive: true })
   assert.equal(early.pending, true)
   assert.equal(early.sources[0].more, true)
   assert.ok(early.rows.some(row => row.kind === 'bug'))
   gate.resolve()
-  const all = await call('center-list')
+  const all = await initial
   assert.equal(all.sources[0].more, false)
   assert.ok(all.next)
   const items = all.rows.slice()

@@ -23,6 +23,8 @@ type Result = {
   incomplete?: boolean
   failures?: { kind: string; code: string }[]
   cliError?: string
+  authError?: string
+  site?: string
 }
 const hash = (fields: string[]) => createHash('sha256').update(JSON.stringify(fields)).digest('hex').slice(0, 32)
 const interval = 10 * 60_000
@@ -153,6 +155,17 @@ export function registerDashboard(orca: PluginWorkerOrcaApi, session: () => Prom
         filterKey: hash([source, data.project.id]),
         rows: data.items.map(row => compact(source, source, data.project, source, row)) }
     } catch (error) {
+      // 工单同步失败不应隐藏已经保存的项目入口。只有凭据确实失效时才引导重新授权。
+      if (source === 'jira' && error instanceof Error) {
+        const saved = await sources.jiraSummary().catch(() => null)
+        const code = error instanceof z.ZodError || error instanceof SyntaxError || error.message === 'jira-site-content'
+          ? 'jira-format' : error.message
+        const authError = ['jira-scope', 'jira-no-sites', 'jira-session', 'jira-tool-error', 'jira-format', 'jira-protocol',
+          'source-limit', 'source-denied', 'source-offline', 'jira-reconnect'].includes(code) ? code : 'source-offline'
+        if (saved) return { source, state: 'offline', rows: [], authError, projectId: saved.id,
+          project: saved.name, site: saved.site, filterKey: hash([source, saved.id]) }
+        if (authError !== 'jira-reconnect') return { source, state: 'offline', rows: [], authError }
+      }
       // 同步失败只能回传固定诊断码，避免将 CLI 输出或账号信息带入 task board。
       if (source === 'github' && error instanceof Error &&
         ['source-cli-login', 'source-cli-missing', 'source-cli-changed', 'source-cli-access'].includes(error.message)) {
@@ -238,7 +251,7 @@ export function registerDashboard(orca: PluginWorkerOrcaApi, session: () => Prom
     const epoch = generation
     if (loading || input.refresh || !revision || Date.now() - refreshed >= interval) {
       const complete = sync()
-      // 浮窗先取已有快照。相同版本只等待下一批或全部结束，其他调用者仍获取完整结果。
+      // 独立窗口先取已有快照。相同版本只等待下一批或全部结束，其他调用者仍获取完整结果。
       if (!input.progressive) await complete
       else if (!revision || input.revision === revision) await Promise.race([changed, complete])
     }
@@ -296,7 +309,7 @@ export function registerDashboard(orca: PluginWorkerOrcaApi, session: () => Prom
   })
 
   if (orca.commands) {
-    // 两个入口只唤起同一个浮窗，不读取或切换侧栏，保留用户当前的工作区布局。
+    // 两个入口只唤起同一个独立窗口，不读取或切换侧栏，保留用户当前的工作区布局。
     const dashboard = dashboardCommand(request)
     // 只给宿主面板开放媒体窗口，task board 页面不能向自身注入任意窗口请求。
     orca.panels.handle('media-window', dashboard.preview)
@@ -304,10 +317,10 @@ export function registerDashboard(orca: PluginWorkerOrcaApi, session: () => Prom
     notify = dashboard.notify
     orca.commands.register('task-board.open', open)
     orca.panels.handle('center-open', async () => ({ message: await open() ?? '' }))
-    // 只在后台读取首屏，预热页面不会显示窗口或改变用户焦点。
+    // 后台只同步数据，不启动原生进程或创建页面。
     const poll = () => { void sync().catch(() => {}) }
-    poll()
-    setInterval(poll, interval).unref()
+    // 安装或重载本身不访问业务服务。首次打开时按需取数，随后保留原有后台同步周期。
+    setInterval(() => { if (revision) poll() }, interval).unref()
   }
 
   // 换账号时立即废弃内存中的旧数据，等新连接的读取结束后才提供下一帧。

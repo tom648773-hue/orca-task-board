@@ -3,7 +3,7 @@ import { projectPicker } from './project-picker.mjs'
 import { assigneeFilter, statusFilter } from './status-filter.mjs'
 import { renderCards } from './cards.mjs'
 
-import { mountSourceForm, configureSource, sourceInput } from './source-form.mjs'
+import { cancelJira, mountSourceForm, configureSource, sourceInput } from './source-form.mjs'
 
 /** 一个来源一次只展示一个项目。切换时丢弃凭据输入和上一页的卡片，迟到的回执不能覆盖新来源。 */
 export function createSources(actions, switchSource) {
@@ -36,7 +36,17 @@ export function createSources(actions, switchSource) {
       }).catch(() => {})
     }
   }
-  const form = mountSourceForm()
+  const form = mountSourceForm(result => {
+    if (active !== 'jira') return
+    revision++
+    connected('jira', true)
+    project = result.project
+    items = []
+    resetFilters()
+    settings(false)
+    accept(result)
+    announce('')
+  })
   const owners = assigneeFilter(byId('source-assignee'), render)
   const filter = statusFilter(byId('source-filter'), () => void refresh(), {
     exclusive: 'unfinished',
@@ -176,6 +186,7 @@ export function createSources(actions, switchSource) {
     if (active === source || byId('panel').inert || !switchSource(source, active)) return
     revision++
     picker.close()
+    cancelJira()
     active = source
     form.inert = false
     form.reset()
@@ -237,6 +248,7 @@ export function createSources(actions, switchSource) {
 
   on('source-form', event => {
     event.preventDefault()
+    if (byId('source-save').hidden) return
     const data = sourceInput(active)
     void change('source-connect', data)
   }, 'submit')

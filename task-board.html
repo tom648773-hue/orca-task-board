@@ -385,7 +385,7 @@ body:has(#task-dialog[open],#custom-dialog[open]) { overflow:hidden; }
 #setup-source .connection-card { border:0; padding:0; }
 #setup-source input[type=checkbox] { min-height:0; }
 
-/* 原生窗口自行绘制四周遮罩，面板填满中央区域，避免叠加第二层边框。 */
+/* 原生窗口使用系统边框，面板填满内容区。 */
 .native-center body { --edge:0px; }
 .native-center #center { border-radius:0; box-shadow:none; }
 </style></head>
@@ -418,6 +418,7 @@ body:has(#task-dialog[open],#custom-dialog[open]) { overflow:hidden; }
       <div id="project-switches" hidden></div>
       <div id="project-options" role="group" aria-label="切换项目" hidden></div>
     </div>
+    <p id="jira-sync-state" class="muted" role="status" hidden></p>
     <div id="notice" role="status" aria-live="polite"></div>
     <section id="setup-source" class="sheet stack" hidden aria-labelledby="setup-title">
       <h2 id="setup-title"></h2>

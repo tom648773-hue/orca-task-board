@@ -1,9 +1,17 @@
+import { authorize, grant, renew, SourceError } from './jira-oauth'
+import { cloudUrl, domain, jiraProjects, jiraSites, jiraTool, projectKey } from './jira-mcp'
 import { dailyFlags, taskDay, resolutions, resolved } from './task-days'
 import { createHash } from 'node:crypto'
 import processes from 'node:child_process'
 import { promisify } from 'node:util'
 import * as z from 'zod'
 import type { PluginWorkerOrcaApi } from './plugin-worker-api'
+
+/** 只携带面板可展示的固定类别与步骤，不传递远程异常。 */
+class JiraFailure extends SourceError {
+  /** 阶段只能由连接流程提供，绝不拼接第三方错误文本。 */
+  constructor(code: string, readonly stage: string) { super(code) }
+}
 
 // 两个连接各占一个密钥槽。只支持固定的云服务域名，绝不把认证头转交给用户粘贴的任意 URL。
 const provider = z.enum(['github', 'jira'])
@@ -16,15 +24,19 @@ const site = z.string().trim().toLowerCase().overwrite(value => value.replace(/^
 // 旧连接没有 cli 字段，继续按原有的匿名或个人令牌方式访问。
 const github = z.object({ provider: z.literal('github'), repository, token: token.or(z.literal('')), cli: z.boolean().optional() })
 const jira = z.object({
-  provider: z.literal('jira'), site, project: z.string().trim().toUpperCase().regex(/^[A-Z][A-Z0-9_]{0,49}$/),
+  provider: z.literal('jira'), site, project: projectKey,
   email: z.email().max(254), token, scoped: z.boolean()
 })
 const setup = z.discriminatedUnion('provider', [github, jira])
 const projectId = z.string().regex(/^[1-9]\d{0,29}$/)
-const connection = z.discriminatedUnion('provider', [
-  github.extend({ projectId, cliAccount: projectId.optional() }), jira.extend({ projectId, history: z.array(z.object({
-    project: jira.shape.project, projectId
-  })).optional(), cloudId: z.uuid().optional() })
+const history = z.array(z.object({ project: projectKey, projectId })).optional()
+const browser = z.object({ provider: z.literal('jira'), site: domain, project: projectKey, projectId, history,
+  cloudId: z.union([z.uuid(), cloudUrl]), oauth: grant, token: z.string().regex(/^[!-~]{1,32768}$/) })
+  // 已知站点必须与实际绑定完全相符，历史 UUID 配置保留原校验。
+  .refine(row => !row.cloudId.startsWith('https://') || row.cloudId === 'https://' + row.site)
+const connection = z.union([
+  github.extend({ projectId, cliAccount: projectId.optional() }), browser,
+  jira.extend({ projectId, history, cloudId: z.uuid().optional(), oauth: z.undefined().optional() })
 ])
 type Connection = z.infer<typeof connection>
 const input = z.object({ provider })
@@ -41,13 +53,10 @@ const issue = z.object({
 const ticket = z.object({
   key: z.string(), fields: z.object({
     summary: z.string(), status: named.extend({ id: projectId.optional() }), issuetype: named, priority: named.nullish(), updated: z.string(),
-    assignee: z.object({ accountId: z.string().optional(), displayName: z.string() }).nullish(), description: z.unknown().optional()
+    assignee: z.object({ accountId: z.string().nullish(), displayName: z.string().nullish() }).nullish(), description: z.unknown().optional()
   })
 })
 const fields = 'summary,status,assignee,priority,issuetype,updated'
-
-/** 错误仅暴露固定类别。请求不跟随跳转，服务器返回的路径、正文及凭据不能进入诊断。 */
-class SourceError extends Error {}
 
 /** 只调用本机标准安装目录中的 gh。固定主机并隔离工作目录和环境变量，
  * 避免项目脚本、GH_TOKEN 或 GITHUB_TOKEN 替换用户在 CLI 中选择的账号。
@@ -93,6 +102,9 @@ async function read(url: URL, authorization = '', change?: Change) {
 
 /** 路径由固定接口和已校验的项目、数字编号组成。分页仅使用页号或服务端游标，忽略响应中的 URL。 */
 function api(config: Connection, path: string, params: Record<string, string> = {}, change?: Change) {
+  if (config.provider === 'jira' && config.oauth) {
+    return jiraTool(config, path, params, change).then(body => ({ body, more: false }))
+  }
   const isGitHub = config.provider === 'github'
   const base = isGitHub ? 'https://api.github.com' : config.cloudId
     ? 'https://api.atlassian.com/ex/jira/' + config.cloudId : 'https://' + config.site
@@ -127,7 +139,7 @@ function scope(...parts: string[]) {
 /** 配置页只接收公开项目定位信息。已有令牌、登录邮箱均不回填，也不在另一个站点上试用。 */
 function describe(config: Connection) {
   const name = config.provider === 'github' ? config.repository : config.project
-  return { id: config.projectId, name, ...(config.provider === 'jira' ? { site: config.site, scoped: config.scoped }
+  return { id: config.projectId, name, ...(config.provider === 'jira' ? { site: config.site, ...(config.oauth ? { browser: true } : { scoped: config.scoped }) }
     : config.cli ? { cli: true } : {}) }
 }
 
@@ -206,7 +218,7 @@ function githubItem(config: z.infer<typeof github>, row: z.infer<typeof issue>, 
 }
 
 /** 不接受跨项目迁移后指向其他项目的工单。编号用于关联，完整 Jira Key 用于展示与提示。 */
-function jiraItem(config: z.infer<typeof jira>, row: z.infer<typeof ticket>, full = false) {
+function jiraItem(config: { site: string; project: string; oauth?: z.infer<typeof grant> }, row: z.infer<typeof ticket>, full = false) {
   const id = row.key.slice(config.project.length + 1)
   if (!row.key.startsWith(config.project + '-') || !projectId.safeParse(id).success) throw new SourceError('source-stale')
   const data = row.fields
@@ -217,7 +229,7 @@ function jiraItem(config: z.infer<typeof jira>, row: z.infer<typeof ticket>, ful
     assigneeIds: data.assignee?.accountId ? [data.assignee.accountId] : [],
     assignee: data.assignee?.displayName ?? '', priority: data.priority?.name ?? '', modified: data.updated,
     url: 'https://' + config.site + '/browse/' + row.key,
-    ...(full ? { canEdit: true, statusId: data.status.id ?? '',
+    ...(full ? { canEdit: config.oauth?.writable ?? true, statusId: data.status.id ?? '',
       description: jiraText(data.description).trim().slice(0, 100000) } : {})
   }
 }
@@ -356,8 +368,21 @@ async function page(config: Connection, all: boolean, cursor?: string, statuses:
   const result = await api(config, '/rest/api/3/search/jql', {
     jql, fields, maxResults: '30', ...(cursor ? { nextPageToken: cursor } : {})
   })
-  const data = z.object({ issues: z.array(ticket).max(30), nextPageToken: z.string().nullish(), isLast: z.boolean().optional() })
-    .parse(result.body)
+  const checked = z.object({ issues: z.array(ticket).max(30), nextPageToken: z.string().nullish(), isLast: z.boolean().optional() })
+    .safeParse(result.body)
+  if (!checked.success) {
+    if (!config.oauth) throw checked.error
+    // 只检查首个异常项的预定义字段是否存在，禁止记录校验异常、字段路径或工单内容。
+    const index = checked.error.issues[0]?.path[1]
+    const rows = z.object({ issues: z.array(z.unknown()) }).safeParse(result.body)
+    const item = rows.success && typeof index === 'number' ? rows.data.issues[index] : null
+    const row = item && typeof item === 'object' ? item : {}
+    const data = 'fields' in row && row.fields && typeof row.fields === 'object' ? row.fields : {}
+    console.info('jira-shape', 'read', 'issue', 'key' in row, 'fields' in row,
+      'summary' in data, 'status' in data, 'issuetype' in data, 'updated' in data, 'assignee' in data)
+    throw new SourceError('jira-format')
+  }
+  const data = checked.data
   return { items: data.issues.map(row => jiraItem(config, row)), cursor: data.isLast ? null : data.nextPageToken ?? null }
 }
 
@@ -420,7 +445,7 @@ async function members(config: Connection, id: string, page: number, accountId?:
 
 /** 只发送单字段修改。预检失败不提交，写入时断网或回读不符不自动重试。 */
 async function editItem(config: Connection, data: z.infer<typeof update>) {
-  if (!config.token) throw new SourceError('source-readonly')
+  if (!config.token || (config.provider === 'jira' && config.oauth && !config.oauth.writable)) throw new SourceError('source-readonly')
   const { id, value, replace } = data
   const github = config.provider === 'github'
   const path = issuePath(config, id)
@@ -465,10 +490,29 @@ async function editItem(config: Connection, data: z.infer<typeof update>) {
   return saved
 }
 
+/** 两种授权使用相同的站点、项目编号和账号摘要，避免换授权后丢失工作区关联。 */
+async function verifyBrowser(config: z.infer<typeof browser>, remote?: string) {
+  if (!remote) throw new SourceError('source-missing')
+  const account = await viewerId(config)
+  if (!account) throw new SourceError('source-denied')
+  return { ...config, projectId: scope('jira', config.site, remote, account) }
+}
+
 /** 读写按来源分离，连接验证失败不覆盖原密钥。面板仅能读取自己当前连接下的工单。 */
 export function registerTaskSources(orca: PluginWorkerOrcaApi, changed: (reset?: boolean) => void) {
   const key = (source: Provider) => 'task-source-' + source
   const saving = new Set<Provider>()
+  /** 首次授权和已连接项目切换遵循相同的回读约束，未确认前不通知其他窗口。 */
+  async function saveBrowser(config: z.infer<typeof browser>) {
+    const raw = JSON.stringify(browser.parse(config))
+    try {
+      await orca.secrets.set(key('jira'), raw)
+      if (await orca.secrets.get(key('jira')) === raw) return
+    } catch {
+      // 存储层错误可能含敏感内容，统一返回固定错误。
+    }
+    throw new SourceError('jira-save')
+  }
   // 密钥只在 worker 内解包；每次重新核对项目，防止换连接后旧卡片仍能操作新项目。
   async function current(source: Provider, id?: string) {
     const raw = await orca.secrets.get(key(source))
@@ -483,6 +527,45 @@ export function registerTaskSources(orca: PluginWorkerOrcaApi, changed: (reset?:
     }
     return config
   }
+  // 并发同步共享同一次刷新。配置、断开和工作区查询均无需刷新，过期后仍可手动管理。
+  let refreshing: Promise<z.infer<typeof browser>> | undefined
+  let committing = false
+  let expired = ''
+  let generation = 0
+  async function live(config: Connection): Promise<Connection> {
+    if (config.provider !== 'jira' || !config.oauth) return authorized(config)
+    if (expired === config.oauth.client) throw new SourceError('jira-reconnect')
+    if (config.oauth.expires > Date.now() + 90000) return config
+    if (committing) throw new SourceError('source-stale')
+    if (!refreshing) {
+      const saved = config
+      refreshing = (async () => {
+        const latest = await current('jira')
+        if (latest?.provider !== 'jira' || !latest.oauth || latest.oauth.client !== saved.oauth.client) throw new SourceError('source-stale')
+        if (latest.oauth.refresh !== saved.oauth.refresh) return latest
+        try {
+          const rotated = await renew(latest.oauth)
+          const next = { ...latest, ...rotated }
+          await orca.secrets.set(key('jira'), JSON.stringify(next))
+          return next
+        } catch (error) {
+          if (error instanceof SourceError && error.message === 'jira-reconnect') expired = latest.oauth.client
+          throw error
+        }
+      })().finally(() => { refreshing = undefined })
+    }
+    const updated = await refreshing
+    if (updated.oauth.client !== config.oauth.client) throw new SourceError('source-stale')
+    return { ...config, token: updated.token, oauth: updated.oauth }
+  }
+  // 替换或删除前等待已在途的轮换，防止旧凭据复活。最后检查和提交之间不再等待网络。
+  async function settle() {
+    committing = true
+    await refreshing?.catch(() => {})
+    if (login) cancel(login.id)
+    generation++
+    expired = ''
+  }
   // 面板桥只返回固定错误码，不把 fetch、校验或凭据存储的原始异常送回界面。
   function handle<S extends z.ZodType>(name: string, schema: S, run: (data: z.output<S>) => Promise<unknown>) {
     orca.panels.handle(name, async raw => {
@@ -491,30 +574,213 @@ export function registerTaskSources(orca: PluginWorkerOrcaApi, changed: (reset?:
         if (!parsed.success) return invalid
         return { ok: true, value: await run(parsed.data) }
       } catch (error) {
+        if (error instanceof JiraFailure) return { ok: false, code: error.message, stage: error.stage }
+        if ((name === 'source-projects' || name === 'source-select') && (error instanceof z.ZodError ||
+            error instanceof SyntaxError || error instanceof SourceError && error.message === 'jira-site-content')) {
+          return { ok: false, code: 'jira-format' }
+        }
         return { ok: false, code: error instanceof SourceError ? error.message : 'source-offline' }
       }
     })
   }
+  // 只在内存保留当前流程。前台可以暂停轮询，只有多选才需要页面主动推进。
+  type Stage = 'prepare' | 'callback' | 'exchange' | 'sites' | 'domain' | 'site' | 'projects' | 'project' | 'viewer' | 'read' | 'save'
+  type Login = {
+    id: string; stop: AbortController; epoch: number; stage: Stage
+    auth?: Awaited<ReturnType<typeof authorize>>
+    access?: Awaited<ReturnType<Awaited<ReturnType<typeof authorize>>['take']>>
+    sites?: Map<string, string>; cloud?: string; projects?: Awaited<ReturnType<typeof jiraProjects>>
+    job?: Promise<void>
+    selection?: { select: 'site' | 'project'; choices: { id: string; name: string }[] } | { select: 'domain'; invalid?: boolean }
+  }
+  // 仅允许固定枚举进入诊断，禁止输出异常、请求、回调参数和服务端内容。
+  const categories = z.enum(['jira-prepare', 'jira-protocol', 'jira-cancelled', 'jira-timeout', 'jira-reconnect', 'jira-no-sites', 'jira-no-projects',
+    'jira-session', 'jira-tool-error', 'jira-format', 'jira-scope', 'jira-save', 'jira-token', 'source-denied',
+    'jira-viewer-empty', 'jira-viewer-ambiguous', 'jira-viewer-inactive',
+    'source-offline', 'source-stale', 'source-busy', 'source-invalid', 'source-limit', 'source-missing'])
+  let login: Login | undefined
+  // 只让同一窗口短时间内重取丢失的回执。配置变更或新登录立即使旧回执失效。
+  let receipt: { stamp: symbol; id: string; epoch: number; value?: unknown; error?: JiraFailure } | undefined
+  const session = z.object({ id: z.uuid() }).strict()
+
+  /** 收口回调、超时、拒绝与正常完成，提前释放监听端口和旧凭据引用。 */
+  function finish(flow: Login, value?: unknown, error?: JiraFailure) {
+    if (login !== flow) return
+    login = undefined
+    flow.stop.abort()
+    // 回执保留一个授权周期，覆盖系统后台挂起。清理任务只保留标记，不引用工单或凭据。
+    const stamp = Symbol()
+    receipt = { id: flow.id, epoch: generation, value, error, stamp }
+    setTimeout(() => { if (receipt?.stamp === stamp) receipt = undefined }, 300_000).unref()
+    console.info('jira-connect', flow.stage, error?.message ?? 'saved')
+  }
+  /** 进入本机原子写入后无法撤销，等待写入和回读，不报告虚假的取消成功。 */
+  function cancel(id: string, code: 'jira-cancelled' | 'jira-timeout' = 'jira-cancelled') {
+    if (login?.id === id) {
+      if (login.stage === 'save') return false
+      finish(login, undefined, new JiraFailure(code, login.stage))
+    } else if (receipt?.id === id) receipt = undefined
+    return true
+  }
+  /** 各网络阶段之间检查原窗口是否仍拥有本次授权，迟到的回调不能覆盖新连接。 */
+  function check(flow: Login) {
+    if (flow !== login || flow.stop.signal.aborted || flow.epoch !== generation) throw new SourceError('jira-cancelled')
+  }
+  /** 校验错误与网络失败分别提示。已有令牌在登录失败时保持不变，不尝试重复换码。 */
+  function failure(flow: Login, error: unknown) {
+    const known = categories.safeParse(error instanceof SourceError ? error.message : null)
+    let code = known.success ? known.data : error instanceof z.ZodError || error instanceof SyntaxError ? 'jira-format' : 'source-offline'
+    if (flow.stage === 'prepare' && code === 'jira-reconnect') code = 'jira-prepare'
+    if (flow.stage === 'exchange' && code === 'jira-reconnect') code = 'jira-token'
+    if (flow.stage === 'save') code = 'jira-save'
+    return new JiraFailure(code, code === 'jira-cancelled' && flow.stage === 'exchange' ? 'callback' : flow.stage)
+  }
+  /** 每次选择都必须属于本次发现的集合。只有通过本人、首屏与写入回读校验才能发布已连接。 */
+  async function advance(flow: Login, choice?: string) {
+    try {
+      check(flow)
+      if (!flow.access) {
+        flow.stage = 'exchange'
+        flow.access = await flow.auth!.take()
+        flow.auth = undefined
+        check(flow)
+        flow.stage = 'sites'
+        try {
+          flow.sites = await jiraSites(flow.access)
+        } catch (error) {
+          // 只在服务端已成功响应、站点格式不兼容时保留当前授权。空列表、拒绝、编号冲突都不进入补填。
+          check(flow)
+          if (!(error instanceof SourceError) || error.message !== 'jira-site-content') throw error
+          flow.stage = 'domain'
+          flow.selection = { select: 'domain' }
+          return
+        }
+        check(flow)
+        if (flow.sites.size > 1) {
+          flow.stage = 'site'
+          flow.selection = { select: 'site', choices: Array.from(flow.sites, ([id, name]) => ({ id, name })) }
+          return
+        }
+        flow.cloud = [...flow.sites.keys()][0]
+      }
+      if (flow.stage === 'domain') {
+        // 只把站点根地址当作 MCP 参数，仍通过项目、本人、首屏校验后才能写入。
+        const input = site.safeParse(choice)
+        if (!input.success) {
+          flow.selection = { select: 'domain', invalid: true }
+          return
+        }
+        flow.cloud = 'https://' + input.data
+        flow.sites = new Map([[flow.cloud, input.data]])
+      }
+      const cloudId = flow.cloud ?? choice
+      const selectedSite = cloudId && flow.sites?.get(cloudId)
+      if (!cloudId || !selectedSite) throw new SourceError('source-invalid')
+      const cloud = { ...flow.access, cloudId, site: selectedSite }
+      let project = choice
+      if (!flow.projects) {
+        flow.cloud = cloudId
+        flow.stage = 'projects'
+        flow.projects = await jiraProjects(cloud)
+        check(flow)
+        if (flow.projects.size > 1) {
+          flow.stage = 'project'
+          flow.selection = { select: 'project', choices: Array.from(flow.projects, ([id, row]) => ({ id, name: id + ' · ' + row.name })) }
+          return
+        }
+        project = [...flow.projects.keys()][0]
+      }
+      if (!project || !flow.projects.has(project)) throw new SourceError('source-invalid')
+      flow.stage = 'viewer'
+      const config = await verifyBrowser({ ...cloud, provider: 'jira', project, projectId: '1' }, flow.projects.get(project)!.id)
+      check(flow)
+      flow.stage = 'read'
+      const first = await page(config, false)
+      check(flow)
+      if (saving.has('jira')) throw new SourceError('source-busy')
+      saving.add('jira')
+      try {
+        committing = true
+        await refreshing?.catch(() => {})
+        check(flow)
+        // 写入前先用持久化模式校验，避免生成不可读配置。只在同一个写锁内核对密钥原文。
+        flow.stage = 'save'
+        await saveBrowser(config)
+        generation++
+        expired = ''
+        finish(flow, { project: describe(config), ...first })
+        changed()
+      } finally { committing = false; saving.delete('jira') }
+    } catch (error) {
+      finish(flow, undefined, failure(flow, error))
+    }
+  }
+  handle('jira-cancel', session, async ({ id }) => cancel(id))
+  handle('jira-start', session.extend({ projectId: projectId.nullable() }), async data => {
+    if (login || saving.has('jira')) throw new SourceError('source-busy')
+    receipt = undefined
+    const flow: Login = { id: data.id, stop: new AbortController(), epoch: generation, stage: 'prepare' }
+    login = flow
+    const timer = setTimeout(() => cancel(flow.id, 'jira-timeout'), 300000).unref()
+    flow.stop.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
+    try {
+      if (((await current('jira'))?.projectId ?? null) !== data.projectId) throw new SourceError('source-stale')
+      flow.auth = await authorize(flow.stop.signal)
+      check(flow)
+      flow.stage = 'callback'
+      // 回调是换码的唯一入口。面板重复查询、失焦或系统定时器节流都不会再启动第二次换码。
+      void flow.auth.callback.then(() => {
+        if (login === flow) flow.job = advance(flow)
+      })
+      return { url: flow.auth.url }
+    } catch (error) {
+      const reason = failure(flow, error)
+      finish(flow, undefined, reason)
+      throw reason
+    }
+  })
+  // 新窗口短轮询进度，旧调用者仍可等待本次校验结束。重复提交旧阶段的选择只读取最新状态。
+  handle('jira-next', session.extend({ choice: z.string().max(120).optional(), select: z.enum(['site', 'project', 'domain']).optional(),
+    watch: z.boolean().optional() }), async data => {
+    const flow = login
+    if (flow?.id === data.id) {
+      if (data.choice && flow.selection && (data.select === flow.selection.select || (!data.select && flow.selection.select !== 'domain'))) {
+        flow.selection = undefined
+        flow.job = advance(flow, data.choice)
+      }
+      if (!data.watch) await flow.job
+      if (login === flow) return flow.selection ?? { wait: true, stage: flow.stage }
+    }
+    if (receipt?.id !== data.id || receipt.epoch !== generation) throw new SourceError('jira-cancelled')
+    const result = receipt
+    // 普通调用直接消费结果，轮询窗口确认收到前可重复查询。
+    if (!data.watch) receipt = undefined
+    if (result.error) throw result.error
+    return result.value
+  })
   handle('source-config', input.extend({ projectId: projectId.optional() }), async ({ provider, projectId }) => {
     const config = await current(provider, projectId)
     return config ? describe(config) : null
   })
-  handle('source-connect', setup.and(z.object({ onlyIfMissing: z.boolean().optional() })), async ({ onlyIfMissing, ...data }) => {
+  handle('source-connect', setup.and(z.object({ onlyIfMissing: z.boolean().optional(), replaceProject: projectId.optional() })), async ({ onlyIfMissing, replaceProject, ...data }) => {
     if (saving.has(data.provider)) throw new SourceError('source-busy')
     saving.add(data.provider)
     try {
       // task board 只引导首次配置。若另一窗口已经连接，旧引导表单不能覆盖新凭据。
       if (onlyIfMissing && await current(data.provider)) throw new SourceError('source-stale')
+      if (replaceProject && (await current(data.provider))?.projectId !== replaceProject) throw new SourceError('source-stale')
       const config = await verify(data)
       // 先验证首屏读取权限，防止只有元数据权限的令牌替换可用连接。
       const first = await page(config, false)
       // CLI 管理自己的凭据。只保存连接定位信息、授权方式和用于核对身份的摘要。
       const saved = config.provider === 'github' && config.cli ? { ...config, token: '' } : config
+      if (data.provider === 'jira') await settle()
       await orca.secrets.set(key(data.provider), JSON.stringify(saved))
       // 保存成功才让 task board 撤下旧来源，验证失败时仍可使用原连接。
       changed()
       return { project: describe(config), ...first }
     } finally {
+      if (data.provider === 'jira') committing = false
       saving.delete(data.provider)
     }
   })
@@ -524,23 +790,25 @@ export function registerTaskSources(orca: PluginWorkerOrcaApi, changed: (reset?:
     saving.add(data.provider)
     try {
       if ((await current(data.provider))?.projectId !== data.projectId) throw new SourceError('source-stale')
+      if (data.provider === 'jira') await settle()
       await orca.secrets.delete(key(data.provider))
       changed()
       return true
     } finally {
+      if (data.provider === 'jira') committing = false
       saving.delete(data.provider)
     }
   })
   handle('source-items', list, async data => {
     const config = await current(data.provider)
     if (!config || config.projectId !== data.projectId) throw new SourceError('source-stale')
-    return page(await authorized(config), data.all, data.cursor, data.statuses)
+    return page(await live(config), data.all, data.cursor, data.statuses)
   })
   // 详情请求允许已验证的历史项目，项目选择和翻页仅接受当前项目。
   async function target(data: z.infer<typeof detail> | { provider: Provider; projectId: string }) {
     const config = await current(data.provider, data.projectId)
     if (!config) throw new SourceError('source-stale')
-    return authorized(config)
+    return live(config)
   }
   handle('source-item', detail, async data => fetchItem(await target(data), data.id))
   handle('source-statuses', input.extend({ projectId }), async data => projectStatuses(await target(data)))
@@ -555,12 +823,17 @@ export function registerTaskSources(orca: PluginWorkerOrcaApi, changed: (reset?:
       changed(false)
       return result
     } finally {
+      if (data.provider === 'jira') committing = false
       saving.delete(data.provider)
     }
   })
   handle('source-projects', z.object({ provider: z.literal('jira'), projectId }), async data => {
     const config = await current('jira')
     if (config?.provider !== 'jira' || config.projectId !== data.projectId) throw new SourceError('source-stale')
+    if (config.oauth) {
+      const saved = browser.parse(await live(config))
+      return Array.from(await jiraProjects(saved), ([id, row]) => ({ id, name: id + ' · ' + row.name }))
+    }
     const choices = []
     // 使用偏移量分页，忽略响应中的下一页 URL。
     for (let startAt = 0; startAt < 5000;) {
@@ -581,31 +854,41 @@ export function registerTaskSources(orca: PluginWorkerOrcaApi, changed: (reset?:
     try {
       const old = await current('jira')
       if (old?.provider !== 'jira' || old.projectId !== data.projectId) throw new SourceError('source-stale')
-      const next = await verify(jira.parse({ ...old, project: data.project }))
+      const active = await live(old)
+      const next = active.provider === 'jira' && active.oauth
+        ? await verifyBrowser({ ...active, project: data.project }, (await jiraProjects(active)).get(data.project)?.id)
+        : await verify(jira.parse({ ...old, project: data.project }))
       const first = await page(next, false)
       const history = [...(old.history ?? []), { project: old.project, projectId: old.projectId }]
         .filter(row => row.projectId !== next.projectId)
-      await orca.secrets.set(key('jira'), JSON.stringify({ ...next, history }))
+      await settle()
+      if (next.provider === 'jira' && next.oauth) await saveBrowser({ ...next, history })
+      else await orca.secrets.set(key('jira'), JSON.stringify({ ...next, history }))
       changed()
       return { project: describe(next), ...first }
     } finally {
+      committing = false
       saving.delete('jira')
     }
   })
   return {
+    async jiraSummary() {
+      const saved = await current('jira')
+      return saved?.provider === 'jira' && saved.oauth ? { id: saved.projectId, name: saved.project, site: saved.site } : null
+    },
     // 工作区只需要来源标识，不接触令牌或账号详情。
     account: async (source: Provider, id: string) => (await current(source, id).catch(() => null))?.projectId === id ? source : null,
     // 统计只能读取当前选中的连接，不接受窗口指定其他项目或复用历史凭据。
     async daily(source: Provider, project: string, day: string) {
       const config = await current(source)
       if (config?.projectId !== project) throw new SourceError('source-stale')
-      return cloudDay(await authorized(config), day)
+      return cloudDay(await live(config), day)
     },
     // 总览与侧栏共用项目校验及分页，最近更新需要包含已关闭项。凭据只保留在本模块。
     async recent(source: Provider) {
       const config = await current(source)
       if (!config) return null
-      const { items, cursor } = await page(await authorized(config), true)
+      const { items, cursor } = await page(await live(config), true)
       return { project: describe(config), items, more: Boolean(cursor) }
     }
   }

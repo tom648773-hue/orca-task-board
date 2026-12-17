@@ -1,6 +1,6 @@
 import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { build } from 'esbuild'
+import { build, transform } from 'esbuild'
 
 const source = import.meta.dirname
 const output = process.argv[2] === 'dist' ? join(source, 'dist') : source
@@ -21,10 +21,19 @@ if (output !== source) {
 }
 
 // 保留可读的变量名和换行。源码直接从 Zod 命名空间引用成员，避免随包带入未使用的语言表。
-const common = { absWorkingDir: source, bundle: true, charset: 'utf8', legalComments: 'eof' }
-await build({
-  ...common, entryPoints: ['worker/main.ts'], outfile: join(output, 'worker.mjs'),
-  platform: 'node', format: 'esm', target: 'node22'
+const common = { absWorkingDir: source, bundle: true, charset: 'utf8', legalComments: 'eof',
+  supported: { 'template-literal': false } }
+
+// 两个入口都保留标识符和换行，仅用制表符缩进。先展开模板，再复核转换结果，避免改写多行文本。
+async function bundle(options) {
+  const { outputFiles: [file] } = await build({ ...common, ...options, write: false })
+  const compact = file.text.replace(/^(?:  )+/gm, indent => '\t'.repeat(indent.length / 2))
+  if ((await transform(file.text)).code !== (await transform(compact)).code) throw new Error('缩进转换改变了脚本内容')
+  await writeFile(file.path, compact)
+}
+await bundle({
+  entryPoints: ['worker/main.ts'], outfile: join(output, 'worker.mjs'),
+  platform: 'node', format: 'esm', target: 'node22', minifySyntax: true
 })
 
 // 词典按读音分组，每组仅经 for...of 枚举。单字数组改成字符串后仍按 Unicode 码点逐个迭代。
@@ -45,8 +54,8 @@ const dictionary = {
 }
 
 // 两种容器共享桌面端脚本。关闭分块，保证启动时不会向外部请求代码。
-await build({
-  ...common, entryPoints: ['panel/entry.mjs'], outfile: join(output, 'panel/task-board.mjs'),
+await bundle({
+  entryPoints: ['panel/entry.mjs'], outfile: join(output, 'panel/task-board.mjs'),
   platform: 'browser', format: 'iife', target: 'safari17', plugins: [dictionary]
 })
 

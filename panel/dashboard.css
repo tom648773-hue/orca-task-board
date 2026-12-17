@@ -378,6 +378,6 @@ body:has(#task-dialog[open],#custom-dialog[open]) { overflow:hidden; }
 #setup-source .connection-card { border:0; padding:0; }
 #setup-source input[type=checkbox] { min-height:0; }
 
-/* 原生窗口自行绘制四周遮罩，面板填满中央区域，避免叠加第二层边框。 */
+/* 原生窗口使用系统边框，面板填满内容区。 */
 .native-center body { --edge:0px; }
 .native-center #center { border-radius:0; box-shadow:none; }

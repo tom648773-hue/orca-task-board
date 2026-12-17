@@ -1,4 +1,4 @@
-// 浮窗与受信任 worker 只通过进程私有管道通信。网页无法自行打开文件或连接网络。
+// 独立窗口与受信任 worker 只通过进程私有管道通信。网页无法自行打开文件或连接网络。
 const bridge = window.webkit.messageHandlers.taskBoard
 // 与 Orca JSON 桥保持一致，先移除可选字段中的 undefined，避免 WebKit 整份拒绝。
 const send = (name, input = null) => bridge.postMessage(JSON.parse(JSON.stringify({ name, input })))
@@ -12,7 +12,7 @@ window.orca = {
   dismiss: () => send('dismiss')
 }
 
-// 点击遮罩只关闭最上层，沿用各弹窗的保存锁和媒体清理逻辑。
+// 关闭快捷键只关闭最上层，沿用各弹窗的保存锁和媒体清理逻辑。
 window.dismissTaskBoard = () => {
   for (const [dialog, close] of [['media-viewer', 'media-close'], ['launch-dialog', 'close-launch'],
     ['custom-dialog', 'close-custom'], ['task-dialog', 'close-detail'], ['days-dialog', 'close-days']]) {

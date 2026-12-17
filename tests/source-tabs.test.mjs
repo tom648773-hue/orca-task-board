@@ -57,6 +57,9 @@ test('未登录 TAPD 也可切换来源、配置仓库、查看详情并带参�
   assert.equal(get('#source-list').hidden, false)
   get('#tab-jira').click()
   await setImmediate()
+  assert.equal(get('#jira-fields').hidden, true)
+  assert.equal(requests.some(row => row.name === 'jira-start'), false)
+  get('#jira-token').click()
   assert.equal(get('#jira-fields').hidden, false)
   assert.equal(get('#source-token').required, true)
   // 切换后收到其他来源的建区回执和聚焦变化，不得覆盖 Jira 表单。

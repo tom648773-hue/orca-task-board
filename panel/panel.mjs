@@ -21,7 +21,7 @@ import {
   whenIdle,
   pageRevision
 } from './view.mjs'
-import { canMergeRepair, repairPreference, chatNote, chooseProject, makePrompt, promptPreview, skipSetup } from './workspaces.mjs'
+import { canMergeRepair, repairPreference, repairLabels, chatNote, chooseProject, makePrompt, promptPreview, skipSetup } from './workspaces.mjs'
 import { badges, renderCards, trackMerge, updateWorkspaceCards, workspaceRow } from './cards.mjs'
 import { richText } from './rich-text.mjs'
 import { loadAttachments, resetMedia, syncAttachments } from './media.mjs'
@@ -314,6 +314,7 @@ async function loadWorkspaces() {
     linked.append(workspaceRow(ref(), id, loadWorkspaces, name))
   }
   if (current || attempt?.stage === 'creating') {
+    if (repairLabels[snapshot.repairStatus]) linked.append(node('p', repairLabels[snapshot.repairStatus], 'warning'))
     const note = canRecover ? '旧版工作区标识解析失败，原工作区没有 Agent，可在此启动 Codex Chat。'
       : chatNote(attempt)
     linked.append(node('p', note, 'muted'))
@@ -755,7 +756,7 @@ async function openStart() {
   }
   destinations = catalog.destinations
   const repoName = itemKind === 'github' ? itemProject.name.split('/').at(-1) : itemProject.name
-  // 外部来源不可借用 TAPD 特定的项目别名，避免把陌生同名仓库默认路由到 特定项目。
+  // 外部来源不可借用 TAPD 特定的项目别名，避免把陌生同名仓库默认路由到特定项目。
   const preferred = chooseProject(destinations, repoName, saved, catalog.truncated, !externalKind(itemKind))
   // 重名项目需要标明项目标识，先统计名称避免对大型项目列表反复扫描。
   const counts = new Map()

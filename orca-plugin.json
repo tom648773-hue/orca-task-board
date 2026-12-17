@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "task-board",
   "name": "task board",
-  "version": "0.4.24",
+  "version": "0.4.31",
   "cover": {
     "path": "cover.webp",
     "alt": "task board 将八条示例任务按待处理、进行中、待验证和已完成分列，可创建工作区并派发给 Codex。"
