@@ -5,7 +5,7 @@ import { build } from 'esbuild'
 const source = import.meta.dirname
 const output = process.argv[2] === 'dist' ? join(source, 'dist') : source
 const runtime = [
-  'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'orca-plugin.json', 'task-board.swift',
+  'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'cover.webp', 'orca-plugin.json', 'task-board.swift',
   'panel/index.html', 'panel/styles.css'
 ]
 const generated = ['worker.mjs', 'panel/task-board.mjs', 'task-board.html']
